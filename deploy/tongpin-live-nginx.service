@@ -1,0 +1,15 @@
+[Unit]
+Description=Tongpin private TLS proxy
+After=network.target
+
+[Service]
+Type=forking
+PIDFile=/var/run/tongpin-live-nginx.pid
+ExecStartPre=/usr/sbin/nginx -t -c /etc/tongpin-live/nginx.conf
+ExecStart=/usr/sbin/nginx -c /etc/tongpin-live/nginx.conf
+ExecReload=/usr/sbin/nginx -s reload -c /etc/tongpin-live/nginx.conf
+ExecStop=/usr/sbin/nginx -s quit -c /etc/tongpin-live/nginx.conf
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

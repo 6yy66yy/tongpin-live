@@ -1,0 +1,46 @@
+# Local machine and editor files
+.idea/
+.vscode/
+*.iml
+local.properties
+.DS_Store
+Thumbs.db
+
+# Android / Gradle outputs
+.tools/
+.gradle/
+android/.gradle/
+android/build/
+android/app/build/
+build/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Node dependencies and runtime data
+server/node_modules/
+server/data/
+server/*.db
+server/*.sqlite
+server/*.json.tmp
+npm-debug.log*
+
+# Local deployment bundles and credentials
+.env
+.env.*
+!.env.example
+deploy/*.tgz
+deploy/*.key
+deploy/*.pem
+deploy/*.crt
+
+# Local map probes, screenshots and generated artifacts
+tmp-*/
+tmp-*.png
+tmp-*.jpg
+preview/
+preview/*.png
+preview/*.jpg
+preview/wechat-*.png
+Tongpin-*.apk

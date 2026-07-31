@@ -1,0 +1,20 @@
+{
+  "name": "tongpin-live-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private two-device realtime status relay for Tongpin",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node test/integration.js",
+    "test:sqlite": "node test/integration.js --sqlite",
+    "test:migration": "node test/sqlite_migration.js",
+    "test:remote": "node test/remote_integration.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "dependencies": {
+    "ws": "8.21.1"
+  }
+}

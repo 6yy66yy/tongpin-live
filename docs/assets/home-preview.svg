@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">同频首页视觉预览</title>
+  <desc id="desc">深色实时状态主卡、双设备卡片和位置摘要的应用界面预览</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d171d"/>
+      <stop offset="1" stop-color="#213640"/>
+    </linearGradient>
+    <linearGradient id="hero" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1a3440"/>
+      <stop offset="1" stop-color="#294b52"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#061015" flood-opacity=".25"/>
+    </filter>
+  </defs>
+  <rect width="1200" height="760" rx="36" fill="#f5f7f8"/>
+  <rect x="0" y="0" width="1200" height="760" rx="36" fill="url(#bg)"/>
+  <text x="64" y="74" fill="#ff9f8e" font-family="Arial, sans-serif" font-size="20" font-weight="700">同频</text>
+  <text x="64" y="108" fill="#ffffff" font-family="Arial, sans-serif" font-size="38" font-weight="800">今天，离 TA 更近一点</text>
+  <text x="64" y="140" fill="#b5c5c9" font-family="Arial, sans-serif" font-size="16">实时状态、双设备和位置，只和你们两个人同步</text>
+  <rect x="64" y="184" width="620" height="282" rx="30" fill="url(#hero)" filter="url(#shadow)"/>
+  <circle cx="116" cy="238" r="26" fill="#ff9f8e" fill-opacity=".18"/>
+  <text x="116" y="247" text-anchor="middle" fill="#ff9f8e" font-family="Arial, sans-serif" font-size="24" font-weight="800">林</text>
+  <text x="164" y="226" fill="#a8bbbf" font-family="Arial, sans-serif" font-size="13">TA 的此刻</text>
+  <text x="164" y="254" fill="#ffffff" font-family="Arial, sans-serif" font-size="25" font-weight="800">林同学</text>
+  <circle cx="636" cy="221" r="7" fill="#83d6c4"/>
+  <text x="620" y="251" text-anchor="end" fill="#b8cbc8" font-family="Arial, sans-serif" font-size="12">实时在线</text>
+  <rect x="88" y="294" width="572" height="104" rx="20" fill="#ffffff" fill-opacity=".09"/>
+  <rect x="108" y="316" width="54" height="54" rx="17" fill="#ff9f8e" fill-opacity=".16"/>
+  <path d="M135 330v15l11 7" fill="none" stroke="#ff9f8e" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="184" y="330" fill="#a8bbbf" font-family="Arial, sans-serif" font-size="12">当前正在使用</text>
+  <text x="184" y="357" fill="#ffffff" font-family="Arial, sans-serif" font-size="22" font-weight="800">微信</text>
+  <text x="184" y="378" fill="#a8bbbf" font-family="Arial, sans-serif" font-size="11">更新于刚刚 · 已持续 18 分钟</text>
+  <text x="162" y="432" text-anchor="middle" fill="#ffffff" font-family="Arial, sans-serif" font-size="18" font-weight="800">2</text>
+  <text x="162" y="451" text-anchor="middle" fill="#9eb3b6" font-family="Arial, sans-serif" font-size="11">台设备</text>
+  <text x="376" y="432" text-anchor="middle" fill="#ffffff" font-family="Arial, sans-serif" font-size="18" font-weight="800">76%</text>
+  <text x="376" y="451" text-anchor="middle" fill="#9eb3b6" font-family="Arial, sans-serif" font-size="11">平均电量</text>
+  <text x="576" y="432" text-anchor="middle" fill="#ffffff" font-family="Arial, sans-serif" font-size="18" font-weight="800">手机</text>
+  <text x="576" y="451" text-anchor="middle" fill="#9eb3b6" font-family="Arial, sans-serif" font-size="11">定位来源</text>
+  <text x="64" y="532" fill="#ffffff" font-family="Arial, sans-serif" font-size="22" font-weight="800">TA 的设备</text>
+  <text x="64" y="558" fill="#a7b7bb" font-family="Arial, sans-serif" font-size="13">手机、平板和定位来源</text>
+  <rect x="64" y="586" width="298" height="112" rx="22" fill="#ffffff" fill-opacity=".98"/>
+  <rect x="384" y="586" width="298" height="112" rx="22" fill="#ffffff" fill-opacity=".98"/>
+  <rect x="88" y="610" width="42" height="42" rx="13" fill="#ffe5e0"/>
+  <text x="109" y="637" text-anchor="middle" fill="#e7655a" font-family="Arial, sans-serif" font-size="18" font-weight="800">手</text>
+  <text x="148" y="620" fill="#17242b" font-family="Arial, sans-serif" font-size="15" font-weight="800">手机</text>
+  <text x="148" y="642" fill="#64747a" font-family="Arial, sans-serif" font-size="12">在线 · 刚刚</text>
+  <text x="148" y="671" fill="#17242b" font-family="Arial, sans-serif" font-size="14" font-weight="700">微信</text>
+  <text x="408" y="620" fill="#17242b" font-family="Arial, sans-serif" font-size="15" font-weight="800">平板</text>
+  <text x="408" y="642" fill="#64747a" font-family="Arial, sans-serif" font-size="12">在线 · 2 分钟前</text>
+  <text x="408" y="671" fill="#17242b" font-family="Arial, sans-serif" font-size="14" font-weight="700">哔哩哔哩</text>
+  <rect x="728" y="184" width="408" height="514" rx="30" fill="#f7faf9" filter="url(#shadow)"/>
+  <text x="764" y="232" fill="#17242b" font-family="Arial, sans-serif" font-size="25" font-weight="800">位置共享</text>
+  <text x="764" y="260" fill="#64747a" font-family="Arial, sans-serif" font-size="13">手机 · 更新于刚刚</text>
+  <rect x="764" y="292" width="336" height="236" rx="22" fill="#dbe8e4"/>
+  <path d="M764 402h336M850 292v236M1010 292v236M764 476l336-112M764 344l336 128" stroke="#b1ccc2" stroke-width="2"/>
+  <path d="M782 492c50-66 98-42 139-83 42-42 59-22 97-71 31-41 52-19 82-56" fill="none" stroke="#e7655a" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="1002" cy="350" r="16" fill="#ffffff"/>
+  <circle cx="1002" cy="350" r="10" fill="#e7655a"/>
+  <text x="764" y="570" fill="#17242b" font-family="Arial, sans-serif" font-size="13" font-weight="700">位置已同步</text>
+  <text x="764" y="594" fill="#64747a" font-family="Arial, sans-serif" font-size="12">精度约 18 米 · 已记录 24 个位置点</text>
+  <rect x="764" y="626" width="336" height="48" rx="14" fill="#e7655a"/>
+  <text x="932" y="656" text-anchor="middle" fill="#ffffff" font-family="Arial, sans-serif" font-size="14" font-weight="800">打开地图</text>
+</svg>

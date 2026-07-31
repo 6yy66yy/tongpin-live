@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">同频</string>
+    <string name="accessibility_service_description">在双方明确开启后，仅共享当前前台 App 名称，不读取页面内容。</string>
+</resources>

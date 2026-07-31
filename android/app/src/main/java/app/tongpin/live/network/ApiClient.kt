@@ -1,0 +1,248 @@
+package app.tongpin.live.network
+
+import android.content.Context
+import app.tongpin.live.BuildConfig
+import app.tongpin.live.data.DeviceCredentials
+import app.tongpin.live.data.DeviceSummary
+import app.tongpin.live.data.DeviceRequest
+import app.tongpin.live.data.FeedState
+import app.tongpin.live.data.LocationFeed
+import app.tongpin.live.data.LocationPoint
+import app.tongpin.live.data.PairingState
+import app.tongpin.live.data.PartnerDeviceStatus
+import app.tongpin.live.data.StatusEvent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Cache
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+class ApiException(val code: String, override val message: String, val statusCode: Int) : Exception(message)
+
+object ApiClient {
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val baseUrl = BuildConfig.SERVER_BASE_URL.trimEnd('/')
+    private fun clientBuilder() = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+
+    @Volatile private var client = clientBuilder().build()
+
+    fun init(context: Context) {
+        client = clientBuilder()
+            .cache(Cache(context.cacheDir.resolve("http-cache"), 64L * 1024L * 1024L))
+            .build()
+    }
+
+    private fun credentialsHeader(): String? {
+        val id = app.tongpin.live.data.Prefs.deviceId ?: return null
+        val token = app.tongpin.live.data.Prefs.deviceToken ?: return null
+        return "Bearer $id.$token"
+    }
+
+    private suspend fun call(path: String, method: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url("$baseUrl$path")
+            .header("Accept", "application/json")
+        credentialsHeader()?.let { builder.header("Authorization", it) }
+        if (body != null) {
+            builder.header("Content-Type", "application/json")
+            builder.method(method, body.toString().toRequestBody(jsonType))
+        } else {
+            builder.method(method, null)
+        }
+        client.newCall(builder.build()).execute().use { response ->
+            parseResponse(response)
+        }
+    }
+
+    private fun parseResponse(response: Response): JSONObject {
+        val text = response.body?.string().orEmpty()
+        val json = try {
+            if (text.isBlank()) JSONObject() else JSONObject(text)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        if (!response.isSuccessful) {
+            val error = json.optJSONObject("error")
+            throw ApiException(
+                error?.optString("code", "HTTP_${response.code}") ?: "HTTP_${response.code}",
+                error?.optString("message", "网络请求失败") ?: "网络请求失败",
+                response.code
+            )
+        }
+        return json
+    }
+
+    suspend fun registerDevice(name: String): DeviceCredentials {
+        val result = call("/api/v1/devices", "POST", JSONObject().put("name", name))
+        return DeviceCredentials(
+            result.getString("deviceId"),
+            result.getString("deviceToken"),
+            result.getString("name")
+        )
+    }
+
+    suspend fun updateDeviceName(name: String): String {
+        val result = call("/api/v1/me", "PATCH", JSONObject().put("name", name))
+        return result.optJSONObject("device")?.optString("name", name) ?: name
+    }
+
+    suspend fun createInvitation(kind: String = "couple"): JSONObject = call(
+        "/api/v1/pairing/invitations",
+        "POST",
+        JSONObject().put("kind", kind)
+    )
+
+    suspend fun joinInvitation(code: String): JSONObject = call(
+        "/api/v1/pairing/join",
+        "POST",
+        JSONObject().put("code", code)
+    )
+
+    suspend fun respondInvitation(invitationId: String, approved: Boolean): JSONObject = call(
+        "/api/v1/pairing/respond",
+        "POST",
+        JSONObject().put("invitationId", invitationId).put("approved", approved)
+    )
+
+    suspend fun getPairing(): PairingState = parsePairing(call("/api/v1/pairing", "GET"))
+
+    suspend fun getFeed(): FeedState = parseFeed(call("/api/v1/feed?limit=100", "GET"))
+
+    suspend fun getLocation(): LocationFeed = parseLocationFeed(call("/api/v1/location?limit=200", "GET"))
+
+    suspend fun fetchMapTile(zoom: Int, x: Int, y: Int): ByteArray? = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("$baseUrl/map/tiles/$zoom/$x/$y.png")
+            .header("Accept", "image/png")
+            .build()
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) response.body?.bytes() else null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun unpair(): JSONObject = call("/api/v1/unpair", "POST", JSONObject())
+
+    fun connectRealtime(listener: WebSocketListener): WebSocket? {
+        val auth = credentialsHeader() ?: return null
+        val request = Request.Builder()
+            .url("$baseUrl/ws")
+            .header("Authorization", auth)
+            .build()
+        return client.newWebSocket(request, listener)
+    }
+
+    fun parsePairing(json: JSONObject): PairingState {
+        val partner = json.optJSONObject("partner")?.let(::parseDevice)
+        val joining = json.optJSONObject("joiningDevice")?.let(::parseDevice)
+        val owner = json.optJSONObject("ownerDevice")?.let(::parseDevice)
+        val pendingDeviceRequest = json.optJSONObject("pendingDeviceRequest")?.let { request ->
+            val device = request.optJSONObject("device")?.let(::parseDevice) ?: return@let null
+            DeviceRequest(request.optString("invitationId"), device)
+        }
+        return PairingState(
+            state = json.optString("state", "unpaired"),
+            role = json.optString("role").ifBlank { null },
+            invitationKind = json.optString("invitationKind").ifBlank { null },
+            invitationId = json.optString("invitationId").ifBlank { null },
+            expiresAt = if (json.has("expiresAt")) json.optLong("expiresAt") else null,
+            joiningDevice = joining,
+            ownerDevice = owner,
+            partner = partner,
+            memberDeviceCount = json.optInt("memberDeviceCount", 1),
+            canAddDevice = json.optBoolean("canAddDevice", false),
+            pendingDeviceRequest = pendingDeviceRequest
+        )
+    }
+
+    fun parseFeed(json: JSONObject): FeedState {
+        val events = mutableListOf<StatusEvent>()
+        val array = json.optJSONArray("events") ?: JSONArray()
+        for (index in 0 until array.length()) {
+            array.optJSONObject(index)?.let { events += parseStatus(it) }
+        }
+        val devices = mutableListOf<PartnerDeviceStatus>()
+        val deviceArray = json.optJSONArray("devices") ?: JSONArray()
+        for (index in 0 until deviceArray.length()) {
+            deviceArray.optJSONObject(index)?.let { devices += parsePartnerDeviceStatus(it) }
+        }
+        return FeedState(
+            partner = json.optJSONObject("partner")?.let(::parseDevice),
+            status = json.optJSONObject("status")?.let(::parseStatus),
+            events = events,
+            devices = devices
+        )
+    }
+
+    fun parseLocationFeed(json: JSONObject): LocationFeed {
+        val points = mutableListOf<LocationPoint>()
+        val array = json.optJSONArray("points") ?: JSONArray()
+        for (index in 0 until array.length()) {
+            array.optJSONObject(index)?.let { points += parseLocation(it) }
+        }
+        return LocationFeed(
+            partner = json.optJSONObject("partner")?.let(::parseDevice),
+            current = json.optJSONObject("current")?.let(::parseLocation),
+            points = points
+        )
+    }
+
+    fun parseLocation(json: JSONObject): LocationPoint = LocationPoint(
+        eventId = json.optString("eventId").ifBlank { null },
+        deviceId = json.optString("deviceId").ifBlank { null },
+        deviceName = json.optString("deviceName").ifBlank { null },
+        latitude = json.optDouble("latitude"),
+        longitude = json.optDouble("longitude"),
+        accuracy = json.optDouble("accuracy"),
+        recordedAt = json.optLong("recordedAt"),
+        receivedAt = json.optLong("receivedAt")
+    )
+
+    fun parseStatus(json: JSONObject): StatusEvent = StatusEvent(
+        eventId = json.optString("eventId").ifBlank { null },
+        deviceId = json.optString("deviceId").ifBlank { null },
+        deviceName = json.optString("deviceName").ifBlank { null },
+        kind = json.optString("kind", "screen_on"),
+        packageName = json.optString("packageName").ifBlank { null },
+        appName = json.optString("appName").ifBlank { null },
+        startedAt = json.optLong("startedAt"),
+        receivedAt = json.optLong("receivedAt"),
+        screenState = json.optString("screenState", "unknown"),
+        batteryPercent = if (json.has("batteryPercent") && !json.isNull("batteryPercent")) json.optInt("batteryPercent") else null,
+        isCharging = if (json.has("isCharging") && !json.isNull("isCharging")) json.optBoolean("isCharging") else null
+    )
+
+    fun parsePartnerDeviceStatus(json: JSONObject): PartnerDeviceStatus = PartnerDeviceStatus(
+        id = json.optString("id"),
+        name = json.optString("name", "对方设备"),
+        lastSeenAt = json.optLong("lastSeenAt"),
+        batteryPercent = if (json.has("batteryPercent") && !json.isNull("batteryPercent")) json.optInt("batteryPercent") else null,
+        isCharging = if (json.has("isCharging") && !json.isNull("isCharging")) json.optBoolean("isCharging") else null,
+        currentAppName = json.optString("currentAppName").ifBlank { null },
+        currentStatusKind = json.optString("currentStatusKind").ifBlank { null },
+        screenState = json.optString("screenState", "unknown"),
+        statusReceivedAt = json.optLong("statusReceivedAt"),
+        batteryUpdatedAt = json.optLong("batteryUpdatedAt"),
+        locationUpdatedAt = json.optLong("locationUpdatedAt"),
+        isLocationSource = json.optBoolean("isLocationSource", false)
+    )
+
+    fun parseDevice(json: JSONObject): DeviceSummary = DeviceSummary(
+        id = json.optString("id"),
+        name = json.optString("name", "对方设备"),
+        lastSeenAt = json.optLong("lastSeenAt")
+    )
+}

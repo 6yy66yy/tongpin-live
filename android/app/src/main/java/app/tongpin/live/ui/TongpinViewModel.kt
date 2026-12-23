@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.tongpin.live.BuildConfig
 import app.tongpin.live.data.DeviceCredentials
 import app.tongpin.live.data.FeedState
 import app.tongpin.live.data.PairingState
@@ -43,6 +44,7 @@ data class TongpinUiState(
     val inviteExpiresAt: Long = 0L,
     val inviteKind: String? = null,
     val deviceName: String = "我的手机",
+    val serverBaseUrl: String = BuildConfig.SERVER_BASE_URL,
     val locationSharingEnabled: Boolean = false,
     val connectionState: String = "unknown",
     val selectedTab: AppTab = AppTab.HOME,
@@ -69,6 +71,7 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
                 inviteExpiresAt = Prefs.invitationExpiresAt,
                 inviteKind = Prefs.invitationKind,
                 deviceName = Prefs.deviceName,
+                serverBaseUrl = ApiClient.baseUrl(),
                 locationSharingEnabled = Prefs.locationSharingEnabled,
                 connectionState = Prefs.connectionState
             )
@@ -217,6 +220,45 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
             update { it.copy(isBusy = false) }
         }
     }
+
+    fun normalizeServerUrl(raw: String): String? = ApiClient.normalizeServerUrl(raw)
+
+    fun saveServerBaseUrl(raw: String) {
+        val normalized = ApiClient.normalizeServerUrl(raw)
+        if (normalized == null) {
+            update { it.copy(error = "请输入有效的 HTTPS 地址，例如 tongpin.example.com 或 https://tongpin.example.com/tongpin") }
+            return
+        }
+        if (normalized == ApiClient.baseUrl()) {
+            update { it.copy(serverBaseUrl = normalized, error = null) }
+            return
+        }
+        RealtimeService.stop(getApplication())
+        LocationSharingService.stop(getApplication())
+        Prefs.clearCredentials()
+        Prefs.serverBaseUrl = normalized
+        stopPolling()
+        lastRefreshAt = 0L
+        update {
+            it.copy(
+                serverBaseUrl = normalized,
+                pairing = PairingState(),
+                feed = FeedState(),
+                location = LocationFeed(),
+                locationSharingEnabled = false,
+                inviteCode = null,
+                inviteExpiresAt = 0L,
+                inviteKind = null,
+                connectionState = "unknown",
+                isBusy = false,
+                error = null
+            )
+        }
+    }
+
+    fun resetServerBaseUrl() = saveServerBaseUrl(BuildConfig.SERVER_BASE_URL)
+
+    suspend fun testServerBaseUrl(raw: String): String = ApiClient.testConnection(raw)
 
     fun createInvitation() {
         val name = _state.value.deviceName.trim()

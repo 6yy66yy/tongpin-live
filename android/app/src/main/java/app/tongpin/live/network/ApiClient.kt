@@ -10,6 +10,7 @@ import app.tongpin.live.data.LocationFeed
 import app.tongpin.live.data.LocationPoint
 import app.tongpin.live.data.PairingState
 import app.tongpin.live.data.PartnerDeviceStatus
+import app.tongpin.live.data.Prefs
 import app.tongpin.live.data.StatusEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,7 +30,6 @@ class ApiException(val code: String, override val message: String, val statusCod
 
 object ApiClient {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
-    private val baseUrl = BuildConfig.SERVER_BASE_URL.trimEnd('/')
     private fun clientBuilder() = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -44,15 +44,46 @@ object ApiClient {
             .build()
     }
 
+    fun baseUrl(): String = (Prefs.serverBaseUrl?.takeIf { it.isNotBlank() } ?: BuildConfig.SERVER_BASE_URL).trimEnd('/')
+
+    /** Accepts a bare domain, a full HTTPS URL, or a custom base path; returns a normalized base URL or null. */
+    fun normalizeServerUrl(raw: String): String? {
+        var value = raw.trim().trimEnd('/')
+        if (value.isEmpty()) return null
+        if (!value.contains("://")) value = "https://$value"
+        val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+        if (uri.scheme?.lowercase() != "https" || uri.host.isNullOrBlank()) return null
+        if (uri.userInfo != null || !uri.query.isNullOrBlank() || !uri.fragment.isNullOrBlank()) return null
+        if (uri.rawPath.isNullOrBlank() || uri.rawPath == "/") value = "$value/tongpin"
+        return runCatching { java.net.URI(value).host }.getOrNull()?.let { value }
+    }
+
+    suspend fun testConnection(url: String): String = withContext(Dispatchers.IO) {
+        val normalized = normalizeServerUrl(url) ?: throw ApiException("INVALID_URL", "请输入有效的 HTTPS 服务端地址", 0)
+        val request = Request.Builder()
+            .url("$normalized/health")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        client.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            val json = runCatching { JSONObject(text) }.getOrNull()
+            if (!response.isSuccessful || json?.optBoolean("ok") != true) {
+                throw ApiException("SERVER_UNREACHABLE", "服务端响应异常（HTTP ${response.code}）", response.code)
+            }
+            "连接成功"
+        }
+    }
+
     private fun credentialsHeader(): String? {
-        val id = app.tongpin.live.data.Prefs.deviceId ?: return null
-        val token = app.tongpin.live.data.Prefs.deviceToken ?: return null
+        val id = Prefs.deviceId ?: return null
+        val token = Prefs.deviceToken ?: return null
         return "Bearer $id.$token"
     }
 
     private suspend fun call(path: String, method: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
-            .url("$baseUrl$path")
+            .url("${baseUrl()}$path")
             .header("Accept", "application/json")
         credentialsHeader()?.let { builder.header("Authorization", it) }
         if (body != null) {
@@ -124,7 +155,7 @@ object ApiClient {
 
     suspend fun fetchMapTile(zoom: Int, x: Int, y: Int): ByteArray? = withContext(Dispatchers.IO) {
         val request = Request.Builder()
-            .url("$baseUrl/map/tiles/$zoom/$x/$y.png")
+            .url("${baseUrl()}/map/tiles/$zoom/$x/$y.png")
             .header("Accept", "image/png")
             .build()
         runCatching {
@@ -139,7 +170,7 @@ object ApiClient {
     fun connectRealtime(listener: WebSocketListener): WebSocket? {
         val auth = credentialsHeader() ?: return null
         val request = Request.Builder()
-            .url("$baseUrl/ws")
+            .url("${baseUrl()}/ws")
             .header("Authorization", auth)
             .build()
         return client.newWebSocket(request, listener)

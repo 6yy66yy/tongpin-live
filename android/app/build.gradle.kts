@@ -15,7 +15,7 @@ android {
         versionName = "1.6.1"
 
         val configuredServerUrl = providers.gradleProperty("tongpinServerBaseUrl").orNull
-            ?: "https://47.96.232.194/tongpin"
+            ?: "https://your-domain.example/tongpin"
         val escapedServerUrl = configuredServerUrl.replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "SERVER_BASE_URL", "\"$escapedServerUrl\"")
     }

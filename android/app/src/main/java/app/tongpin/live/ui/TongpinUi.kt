@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MyLocation
@@ -100,6 +101,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -144,6 +146,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import app.tongpin.live.BuildConfig
 import kotlin.math.PI
 import kotlin.math.abs
@@ -175,6 +178,7 @@ fun TongpinRoot(state: TongpinUiState, viewModel: TongpinViewModel) {
 private fun SetupScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
     var createMode by remember { mutableStateOf(true) }
     var code by remember { mutableStateOf("") }
+    var showServerSettings by remember { mutableStateOf(false) }
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 22.dp)
@@ -253,6 +257,31 @@ private fun SetupScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
                             Spacer(Modifier.size(8.dp))
                             Text("提交配对请求")
                         }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = MaterialTheme.shapes.large,
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { showServerSettings = !showServerSettings },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.Language, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
+                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                            Text("服务端地址", fontWeight = FontWeight.Bold)
+                            Text(state.serverBaseUrl, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                        }
+                        Text(if (showServerSettings) "收起" else "修改", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                    if (showServerSettings) {
+                        HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                        ServerUrlEditor(state, viewModel) { showServerSettings = false }
                     }
                 }
             }
@@ -1302,6 +1331,12 @@ private fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, m
             }
             Spacer(Modifier.height(14.dp))
             SettingCard {
+                Column(Modifier.padding(vertical = 16.dp)) {
+                    ServerUrlEditor(state, viewModel)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            SettingCard {
                 SettingRow(Icons.Outlined.Wifi, "实时共享", if (!Prefs.sharingEnabled) "已暂停" else connectionLabel(state.connectionState)) {
                     Switch(checked = Prefs.sharingEnabled, onCheckedChange = viewModel::toggleSharing)
                 }
@@ -1480,6 +1515,85 @@ private fun EventRow(event: StatusEvent, modifier: Modifier = Modifier, detailed
             Text(formatRelativeTime(event.receivedAt), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
         }
     }
+}
+
+@Composable
+private fun ServerUrlEditor(
+    state: TongpinUiState,
+    viewModel: TongpinViewModel,
+    onSaved: () -> Unit = {}
+) {
+    val scope = rememberCoroutineScope()
+    var draft by remember(state.serverBaseUrl) { mutableStateOf(state.serverBaseUrl) }
+    var testMessage by remember { mutableStateOf<String?>(null) }
+    var testing by remember { mutableStateOf(false) }
+    val normalized = viewModel.normalizeServerUrl(draft)
+    val changed = normalized != null && normalized != state.serverBaseUrl
+
+    Text("服务端地址", fontWeight = FontWeight.Bold)
+    Text("可输入域名或完整 HTTPS 地址，默认 ${BuildConfig.SERVER_BASE_URL}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { draft = it; testMessage = null },
+        singleLine = true,
+        label = { Text("例如 tongpin.example.com") },
+        leadingIcon = { Icon(Icons.Outlined.Language, null) },
+        modifier = Modifier.fillMaxWidth().padding(top = 11.dp)
+    )
+    if (normalized != null && normalized != draft.trim()) {
+        Text("将保存为：$normalized", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+    if (normalized == null && draft.isNotBlank()) {
+        Text("仅支持 HTTPS 地址，请输入有效域名或 URL", color = MaterialTheme.colorScheme.error, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = { viewModel.saveServerBaseUrl(draft); testMessage = null; onSaved() },
+            enabled = changed && !state.isBusy,
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(Icons.Outlined.Check, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(6.dp))
+            Text("保存地址")
+        }
+        OutlinedButton(
+            onClick = { draft = BuildConfig.SERVER_BASE_URL; testMessage = null },
+            enabled = draft != BuildConfig.SERVER_BASE_URL,
+            modifier = Modifier.weight(1f)
+        ) { Text("恢复默认") }
+    }
+    OutlinedButton(
+        onClick = {
+            testing = true
+            testMessage = null
+            scope.launch {
+                runCatching { viewModel.testServerBaseUrl(draft) }
+                    .onSuccess { testMessage = "测试成功：$it" }
+                    .onFailure { testMessage = "连接失败：${it.message ?: "请检查地址或网络"}" }
+                testing = false
+            }
+        },
+        enabled = normalized != null && !testing,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+    ) {
+        if (testing) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.size(8.dp))
+        } else {
+            Icon(Icons.Outlined.Wifi, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(6.dp))
+        }
+        Text("测试连接")
+    }
+    testMessage?.let {
+        Text(
+            it,
+            color = if (it.startsWith("测试成功")) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+    }
+    Text("切换地址会清除本机配对信息，双方需重新配对。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
 }
 
 @Composable

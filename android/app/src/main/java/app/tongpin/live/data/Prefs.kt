@@ -23,6 +23,10 @@ object Prefs {
         )
     }
 
+    var serverBaseUrl: String?
+        get() = preferences.getString("server_base_url", null)
+        set(value) = preferences.edit().putString("server_base_url", value).apply()
+
     var deviceId: String?
         get() = preferences.getString("device_id", null)
         set(value) = preferences.edit().putString("device_id", value).apply()

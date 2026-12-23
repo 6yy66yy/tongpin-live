@@ -729,7 +729,7 @@ function createTongpinServer(options = {}) {
       socket.isAlive = false;
       socket.ping();
     }
-  }, 30_000);
+  }, 60_000);
   heartbeat.unref();
 
   const cleanup = setInterval(() => {

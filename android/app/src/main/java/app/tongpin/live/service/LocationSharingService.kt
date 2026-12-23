@@ -11,6 +11,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.TriggerEvent
+import android.hardware.TriggerEventListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
@@ -30,6 +36,40 @@ class LocationSharingService : Service() {
     private var lastMovementAt = System.currentTimeMillis()
     private var updatesRegistered = false
     private var trackingMode = TrackingMode.MOVING
+    private var sensorManager: SensorManager? = null
+    private var significantMotionSensor: Sensor? = null
+    private var significantMotionArmed = false
+    private var lastStepAt = 0L
+
+    // Hardware significant-motion sensor: near-zero power while still, fires
+    // when the phone starts moving. Lets idle mode drop GPS entirely and
+    // still notice departure within seconds. One-shot, re-armed on idle.
+    private val significantMotionListener = object : TriggerEventListener() {
+        override fun onTrigger(event: TriggerEvent?) {
+            significantMotionArmed = false
+            if (trackingMode == TrackingMode.IDLE) {
+                lastMovementAt = System.currentTimeMillis()
+                trackingMode = TrackingMode.MOVING
+                configureUpdates(force = true)
+                updateNotification("移动中，保持位置共享")
+                requestCurrentLocation()
+            }
+        }
+    }
+
+    // Hardware step detector (needs ACTIVITY_RECOGNITION): walking keeps the
+    // service in moving mode even when GPS displacement is discounted as
+    // drift; no steps plus changing position means a vehicle.
+    private val stepListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val now = System.currentTimeMillis()
+            if (now - lastStepAt > STEP_THROTTLE_MS) {
+                lastStepAt = now
+                if (trackingMode != TrackingMode.IDLE) lastMovementAt = now
+            }
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -44,6 +84,7 @@ class LocationSharingService : Service() {
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, notification("位置共享已开启"))
         locationManager = getSystemService(LocationManager::class.java)
+        setupMotionSensors()
         configureUpdates()
     }
 
@@ -88,7 +129,11 @@ class LocationSharingService : Service() {
             TrackingMode.IDLE -> IDLE_DISTANCE_METERS
         }
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (fine) {
+        // Idle with a significant-motion sensor: GPS stays off, the sensor
+        // plus the network sentinel notice departure. Without the sensor,
+        // keep the slow idle GPS as before.
+        val gpsNeeded = trackingMode != TrackingMode.IDLE || significantMotionSensor == null
+        if (fine && gpsNeeded) {
             runCatching {
                 locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsInterval, distance, listener, Looper.getMainLooper())
                 updatesRegistered = true
@@ -98,7 +143,30 @@ class LocationSharingService : Service() {
             locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, networkInterval, distance, listener, Looper.getMainLooper())
             updatesRegistered = true
         }
+        if (trackingMode == TrackingMode.IDLE) armSignificantMotion()
         publishRecentCachedLocation()
+    }
+
+    private fun setupMotionSensors() {
+        sensorManager = getSystemService(SensorManager::class.java)
+        significantMotionSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
+        val stepSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+        val activityGranted = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.ACTIVITY_RECOGNITION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (stepSensor != null && activityGranted) {
+            runCatching {
+                sensorManager?.registerListener(stepListener, stepSensor, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        }
+    }
+
+    private fun armSignificantMotion() {
+        val sensor = significantMotionSensor ?: return
+        if (significantMotionArmed) return
+        significantMotionArmed = runCatching {
+            sensorManager?.requestTriggerSensor(significantMotionListener, sensor) == true
+        }.getOrDefault(false)
     }
 
     @SuppressLint("MissingPermission")
@@ -249,6 +317,10 @@ class LocationSharingService : Service() {
     override fun onDestroy() {
         if (::locationManager.isInitialized) runCatching { locationManager.removeUpdates(listener) }
         updatesRegistered = false
+        significantMotionSensor?.let { sensor ->
+            runCatching { sensorManager?.cancelTriggerSensor(significantMotionListener, sensor) }
+        }
+        runCatching { sensorManager?.unregisterListener(stepListener) }
         super.onDestroy()
     }
 
@@ -279,6 +351,7 @@ class LocationSharingService : Service() {
         private const val MIN_PUBLISH_INTERVAL_MS = 20_000L
         private const val MOVING_HEARTBEAT_MS = 5 * 60_000L
         private const val IDLE_HEARTBEAT_MS = 10 * 60_000L
+        private const val STEP_THROTTLE_MS = 30_000L
 
         fun start(context: Context) = startService(context, Intent(context, LocationSharingService::class.java))
 

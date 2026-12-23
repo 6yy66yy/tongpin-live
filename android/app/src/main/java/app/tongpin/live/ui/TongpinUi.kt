@@ -2010,7 +2010,7 @@ private fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, m
                         Switch(checked = true, onCheckedChange = { viewModel.toggleLocationSharing(false, true) })
                     } else {
                         TextButton(onClick = {
-                            locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                            locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACTIVITY_RECOGNITION))
                         }) { Text("开启") }
                     }
                 }
@@ -2377,7 +2377,7 @@ private fun formatRelativeTime(timestamp: Long): String {
     }
 }
 
-private fun isRecentlyOnline(timestamp: Long): Boolean = timestamp > 0L && System.currentTimeMillis() - timestamp <= 90_000L
+private fun isRecentlyOnline(timestamp: Long): Boolean = timestamp > 0L && System.currentTimeMillis() - timestamp <= 150_000L
 
 private fun connectionLabel(state: String): String = when (state) {
     "connected" -> "实时"

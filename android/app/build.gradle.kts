@@ -20,6 +20,22 @@ android {
         buildConfigField("String", "SERVER_BASE_URL", "\"$escapedServerUrl\"")
     }
 
+    signingConfigs {
+        getByName("debug") {
+            // CI provides a fixed keystore via TONGPIN_KEYSTORE_PATH so that
+            // Actions builds keep the same signature and can be installed
+            // over locally built APKs. Without it, the default debug
+            // keystore of the build machine is used.
+            val keystorePath = System.getenv("TONGPIN_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("TONGPIN_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("TONGPIN_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("TONGPIN_KEY_PASSWORD") ?: "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false

@@ -706,6 +706,7 @@ private fun MainScaffold(state: TongpinUiState, viewModel: TongpinViewModel) {
                 state.ownEvents,
                 state.deviceName,
                 state.location,
+                state.ownLocation,
                 state.connectionState,
                 Modifier.padding(padding),
                 state.isBusy,
@@ -749,6 +750,7 @@ private fun HomeScreen(
     ownEvents: List<StatusEvent>,
     ownDeviceName: String,
     location: LocationFeed,
+    ownLocation: LocationFeed,
     connectionState: String,
     modifier: Modifier = Modifier,
     isRefreshing: Boolean,
@@ -785,7 +787,10 @@ private fun HomeScreen(
             HomeTopBar(partner, connectionState, isRefreshing, onRefreshData)
         }
         item {
-            PresencePager(partner, status, label, devices, connectionState, ownEvents, ownDeviceName)
+            PresencePager(
+                partner, status, label, devices, connectionState, ownEvents, ownDeviceName,
+                movementLabel(location.points), movementLabel(ownLocation.points)
+            )
         }
         item {
             Spacer(Modifier.height(14.dp))
@@ -1216,16 +1221,18 @@ private fun PresencePager(
     devices: List<PartnerDeviceStatus>,
     connectionState: String,
     ownEvents: List<StatusEvent>,
-    ownDeviceName: String
+    ownDeviceName: String,
+    partnerMovement: String?,
+    ownMovement: String?
 ) {
     // Swipe right to see your own presence card: what the partner sees of you.
     val pagerState = rememberPagerState(pageCount = { 2 })
     Column {
         HorizontalPager(state = pagerState) { page ->
             if (page == 0) {
-                PresenceHero(partner, status, label, devices, connectionState)
+                PresenceHero(partner, status, label, devices, connectionState, partnerMovement)
             } else {
-                SelfPresenceHero(ownEvents, ownDeviceName, connectionState)
+                SelfPresenceHero(ownEvents, ownDeviceName, connectionState, ownMovement)
             }
         }
         Row(
@@ -1253,7 +1260,8 @@ private fun PresencePager(
 private fun SelfPresenceHero(
     ownEvents: List<StatusEvent>,
     ownDeviceName: String,
-    connectionState: String
+    connectionState: String,
+    movement: String?
 ) {
     val hero = Color(0xFF17302A)
     val accent = Color(0xFF83D6C4)
@@ -1274,7 +1282,21 @@ private fun SelfPresenceHero(
                     Text(ownDeviceName.take(1).ifBlank { "我" }, color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp)
                 }
                 Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                    Text("我的此刻 · 对方看到的我", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("我的此刻 · 对方看到的我", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        if (movement != null) {
+                            Text(
+                                movement,
+                                color = Color(0xFF17302A),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 8.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(accent)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     Text(ownDeviceName, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -1336,7 +1358,8 @@ private fun PresenceHero(
     status: StatusEvent?,
     label: String,
     devices: List<PartnerDeviceStatus>,
-    connectionState: String
+    connectionState: String,
+    movement: String?
 ) {
     val hero = Color(0xFF172C36)
     val accent = Color(0xFFFF9A86)
@@ -1361,7 +1384,21 @@ private fun PresenceHero(
                     Text((partner?.name ?: "对方").take(1), color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp)
                 }
                 Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                    Text("TA 的此刻", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("TA 的此刻", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        if (movement != null && partnerOnline) {
+                            Text(
+                                movement,
+                                color = Color(0xFF172C36),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 8.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(accent)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     Text(partner?.name ?: "等待对象上线", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -2522,6 +2559,42 @@ private fun EmptyState(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun ErrorText(error: String?) {
     if (!error.isNullOrBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 14.dp))
+}
+
+/**
+ * Playful movement label inferred from the two most recent location points.
+ * Only shown while actually moving and the fix is fresh, so a stale point
+ * never claims someone is driving.
+ */
+private fun movementLabel(points: List<LocationPoint>): String? {
+    val sorted = points.sortedByDescending { it.recordedAt }
+    val latest = sorted.firstOrNull() ?: return null
+    val previous = sorted.getOrNull(1) ?: return null
+    val now = System.currentTimeMillis()
+    if (now - latest.receivedAt > 5 * 60_000L) return null
+    val dtSeconds = (latest.recordedAt - previous.recordedAt) / 1000.0
+    if (dtSeconds < 20 || dtSeconds > 10 * 60) return null
+    val distance = haversineMeters(previous, latest)
+    if (distance < 100) return null
+    val speed = distance / dtSeconds
+    return when {
+        speed >= 8.0 -> "🚗 快速移动中"
+        speed >= 3.0 -> "🚲 可能在骑行"
+        speed >= 0.7 -> "🚶 正在走动"
+        else -> null
+    }
+}
+
+private fun haversineMeters(a: LocationPoint, b: LocationPoint): Double {
+    val earthRadius = 6_378_137.0
+    val dLat = Math.toRadians(b.latitude - a.latitude)
+    val dLng = Math.toRadians(b.longitude - a.longitude)
+    val lat1 = Math.toRadians(a.latitude)
+    val lat2 = Math.toRadians(b.latitude)
+    val h = kotlin.math.sin(dLat / 2) * kotlin.math.sin(dLat / 2) +
+        kotlin.math.cos(lat1) * kotlin.math.cos(lat2) *
+        kotlin.math.sin(dLng / 2) * kotlin.math.sin(dLng / 2)
+    return 2 * earthRadius * kotlin.math.asin(kotlin.math.sqrt(h))
 }
 
 /** Friendly text when there is no app name to show. */

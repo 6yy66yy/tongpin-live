@@ -309,7 +309,8 @@ object ApiClient {
         statusReceivedAt = json.optLong("statusReceivedAt"),
         batteryUpdatedAt = json.optLong("batteryUpdatedAt"),
         locationUpdatedAt = json.optLong("locationUpdatedAt"),
-        isLocationSource = json.optBoolean("isLocationSource", false)
+        isLocationSource = json.optBoolean("isLocationSource", false),
+        stepsToday = if (json.has("stepsToday") && !json.isNull("stepsToday")) json.optInt("stepsToday") else null
     )
 
     fun parseDevice(json: JSONObject): DeviceSummary = DeviceSummary(

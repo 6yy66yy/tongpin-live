@@ -6,6 +6,11 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -20,6 +25,9 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -33,6 +41,42 @@ class RealtimeService : Service() {
     private var connected = false
     private var reconnectDelay = 2_000L
     private var stopped = false
+    private var sensorManager: SensorManager? = null
+
+    // Hardware step counter: cumulative since boot. Today's steps are the
+    // delta from a midnight baseline kept in Prefs; a reboot resets the
+    // counter, handled by re-baselining against the cached today value.
+    private val stepCounterListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val counter = event?.values?.firstOrNull() ?: return
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            when {
+                Prefs.stepBaselineDate != today -> {
+                    Prefs.stepBaseline = counter
+                    Prefs.stepBaselineDate = today
+                    Prefs.stepsTodayCached = 0
+                }
+                counter < Prefs.stepBaseline -> {
+                    // Counter reset (reboot): keep today's accumulated steps.
+                    Prefs.stepBaseline = counter - Prefs.stepsTodayCached.coerceAtLeast(0)
+                }
+            }
+            Prefs.stepsTodayCached = (counter - Prefs.stepBaseline).toInt().coerceAtLeast(0)
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    private fun setupStepCounter() {
+        val granted = ContextCompat.checkSelfPermission(
+            this, android.Manifest.permission.ACTIVITY_RECOGNITION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
+        sensorManager = getSystemService(SensorManager::class.java)
+        val sensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) ?: return
+        runCatching {
+            sensorManager?.registerListener(stepCounterListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+    }
 
     private val presenceRunnable = object : Runnable {
         override fun run() {
@@ -52,6 +96,7 @@ class RealtimeService : Service() {
         }
         if (partnerFeedSnapshot == null) partnerFeedSnapshot = Prefs.lastPartnerFeedJson
         if (partnerLocationSnapshot == null) partnerLocationSnapshot = Prefs.lastPartnerLocationJson
+        setupStepCounter()
         createNotificationChannel()
         setConnectionState("connecting")
         startForeground(NOTIFICATION_ID, serviceNotification("实时共享已开启"))
@@ -139,7 +184,12 @@ class RealtimeService : Service() {
         val message = JSONObject()
             .put("type", "presence")
             .put("messageId", UUID.randomUUID().toString())
-            .put("presence", JSONObject().put("batteryPercent", percent).put("isCharging", battery.charging))
+            .put(
+                "presence",
+                JSONObject().put("batteryPercent", percent).put("isCharging", battery.charging).apply {
+                    if (Prefs.stepsTodayCached >= 0) put("stepsToday", Prefs.stepsTodayCached)
+                }
+            )
         enqueue(message)
     }
 
@@ -387,6 +437,7 @@ class RealtimeService : Service() {
 
     override fun onDestroy() {
         stopped = true
+        runCatching { sensorManager?.unregisterListener(stepCounterListener) }
         handler.removeCallbacksAndMessages(null)
         persistSnapshots()
         connected = false

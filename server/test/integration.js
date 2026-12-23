@@ -180,7 +180,8 @@ async function run() {
       messageId: "message-presence-integration-1",
       presence: {
         batteryPercent: 79,
-        isCharging: false
+        isCharging: false,
+        stepsToday: 4321,
       }
     }));
     const partnerPresence = await partnerPresencePromise;
@@ -189,6 +190,7 @@ async function run() {
     assert.strictEqual(presenceAck.messageId, "message-presence-integration-1");
     const presenceFeed = await request(port, "GET", "/tongpin/api/v1/feed?limit=10", undefined, owner);
     assert.strictEqual(presenceFeed.body.devices[0].batteryPercent, 79);
+    assert.strictEqual(presenceFeed.body.devices[0].stepsToday, 4321);
     assert.strictEqual(presenceFeed.body.events.length, 1);
 
     const partnerLocationPromise = waitForMessage(ownerSocket, (message) => message.type === "partner_location");
@@ -247,7 +249,7 @@ async function run() {
         startedAt: Date.now(),
         screenState: "unlocked",
         batteryPercent: 54,
-        isCharging: false
+        isCharging: false,
       }
     }));
     await aggregatedStatusPromise;

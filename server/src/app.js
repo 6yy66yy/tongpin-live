@@ -75,6 +75,7 @@ function toPublicDeviceStatus(device) {
     currentStatusKind: status.kind || null,
     screenState: status.screen_state || "unknown",
     statusReceivedAt: status.received_at || 0,
+    stepsToday: Number.isFinite(presence.steps_today) ? presence.steps_today : null,
     batteryUpdatedAt: presence.received_at || status.received_at || 0,
     locationUpdatedAt: location.received_at || 0,
     isLocationSource: Boolean(device.isLocationSource)
@@ -150,10 +151,14 @@ function parsePresence(value, deviceId, now) {
   if (typeof value.isCharging !== "boolean") {
     throw apiError(400, "INVALID_PRESENCE", "充电状态无效");
   }
+  const stepsRaw = Number(value.stepsToday);
+  const stepsToday = Number.isFinite(stepsRaw) && stepsRaw >= 0 && stepsRaw <= 200000
+    ? Math.trunc(stepsRaw) : null;
   return {
     deviceId,
     batteryPercent: Math.trunc(batteryPercent),
     isCharging: value.isCharging,
+    stepsToday,
     receivedAt: now
   };
 }

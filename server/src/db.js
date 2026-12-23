@@ -597,6 +597,7 @@ function createDatabase(databasePath) {
         device_id: presence.deviceId,
         battery_percent: presence.batteryPercent,
         is_charging: presence.isCharging,
+        steps_today: presence.stepsToday ?? null,
         received_at: presence.receivedAt
       };
       const device = getDeviceInternal(presence.deviceId);

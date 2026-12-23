@@ -57,7 +57,8 @@ data class PartnerDeviceStatus(
     val statusReceivedAt: Long = 0L,
     val batteryUpdatedAt: Long = 0L,
     val locationUpdatedAt: Long = 0L,
-    val isLocationSource: Boolean = false
+    val isLocationSource: Boolean = false,
+    val stepsToday: Int? = null
 )
 
 data class FeedState(

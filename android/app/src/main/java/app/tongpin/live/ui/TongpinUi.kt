@@ -59,6 +59,7 @@ import androidx.compose.material.icons.outlined.BatteryFull
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.DirectionsWalk
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Key
@@ -1322,6 +1323,10 @@ private fun DeviceStatusCard(device: PartnerDeviceStatus) {
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Wifi, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 Text(if (online) "连接稳定" else "等待设备上线", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.padding(start = 5.dp))
+                if (device.stepsToday != null) {
+                    Icon(Icons.Outlined.DirectionsWalk, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp).padding(start = 10.dp))
+                    Text("今日 ${device.stepsToday} 步", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.padding(start = 5.dp))
+                }
                 Spacer(Modifier.weight(1f))
                 if (device.isLocationSource) {
                     Icon(Icons.Outlined.LocationOn, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(15.dp))
@@ -2005,7 +2010,15 @@ private fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, m
                     }) { Text("管理") }
                 }
                 HorizontalDivider()
-                SettingRow(Icons.Outlined.LocationOn, "位置共享", if (state.locationSharingEnabled) "正在记录最近位置" else "默认关闭，需单独授权") {
+                SettingRow(
+                    Icons.Outlined.LocationOn,
+                    "位置共享",
+                    when {
+                        state.locationSharingEnabled && Prefs.stepsTodayCached >= 0 -> "正在记录最近位置 · 今日 ${Prefs.stepsTodayCached} 步"
+                        state.locationSharingEnabled -> "正在记录最近位置"
+                        else -> "默认关闭，需单独授权"
+                    }
+                ) {
                     if (state.locationSharingEnabled) {
                         Switch(checked = true, onCheckedChange = { viewModel.toggleLocationSharing(false, true) })
                     } else {

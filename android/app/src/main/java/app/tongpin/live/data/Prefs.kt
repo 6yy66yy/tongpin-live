@@ -86,6 +86,18 @@ object Prefs {
         get() = preferences.getString("invitation_kind", null)
         set(value) = preferences.edit().putString("invitation_kind", value).apply()
 
+    var stepBaseline: Float
+        get() = preferences.getFloat("step_baseline", -1f)
+        set(value) = preferences.edit().putFloat("step_baseline", value).apply()
+
+    var stepBaselineDate: String?
+        get() = preferences.getString("step_baseline_date", null)
+        set(value) = preferences.edit().putString("step_baseline_date", value).apply()
+
+    var stepsTodayCached: Int
+        get() = preferences.getInt("steps_today_cached", -1)
+        set(value) = preferences.edit().putInt("steps_today_cached", value).apply()
+
     fun hasCredentials(): Boolean = !deviceId.isNullOrBlank() && !deviceToken.isNullOrBlank()
 
     fun clearCredentials() {

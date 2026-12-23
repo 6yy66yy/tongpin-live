@@ -31,10 +31,29 @@ class ApiException(val code: String, override val message: String, val statusCod
 object ApiClient {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private fun clientBuilder() = OkHttpClient.Builder()
+        // Default per-host limit is 5, which serializes map tile batches.
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        })
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
+        // Map tiles change rarely; AMap only allows 1h of HTTP caching, which made
+        // revisiting the map re-download everything. Keep tiles for a week locally.
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val url = chain.request().url
+            if (url.host.endsWith(".is.autonavi.com") || url.encodedPath.contains("/map/tiles/")) {
+                response.newBuilder()
+                    .header("Cache-Control", "public, max-age=604800")
+                    .removeHeader("Pragma")
+                    .build()
+            } else {
+                response
+            }
+        }
 
     @Volatile private var client = clientBuilder().build()
 
@@ -156,12 +175,24 @@ object ApiClient {
 
     suspend fun getLocation(): LocationFeed = parseLocationFeed(call("/api/v1/location?limit=200", "GET"))
 
+    /**
+     * Fetches a map tile directly from AMap's tile hosts (rotated for parallelism),
+     * falling back to the self-hosted server proxy only if the direct request fails.
+     * Direct fetching is much faster than relaying every tile through the server.
+     */
     suspend fun fetchMapTile(zoom: Int, x: Int, y: Int): ByteArray? = withContext(Dispatchers.IO) {
+        val host = "wprd0${(x + y) % 4 + 1}.is.autonavi.com"
+        fetchTileBytes("https://$host/appmaptile?style=7&x=$x&y=$y&z=$zoom&ltype=11")
+            ?: fetchTileBytes("${baseUrl()}/map/tiles/$zoom/$x/$y.png")
+    }
+
+    private fun fetchTileBytes(url: String): ByteArray? {
         val request = Request.Builder()
-            .url("${baseUrl()}/map/tiles/$zoom/$x/$y.png")
+            .url(url)
             .header("Accept", "image/png")
+            .header("User-Agent", "TongpinLive/${BuildConfig.VERSION_NAME} map tile")
             .build()
-        runCatching {
+        return runCatching {
             client.newCall(request).execute().use { response ->
                 if (response.isSuccessful) response.body?.bytes() else null
             }

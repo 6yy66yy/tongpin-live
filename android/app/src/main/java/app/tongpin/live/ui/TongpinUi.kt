@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -1043,12 +1044,7 @@ private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Mod
             displayedDeviceId = it.deviceId
         }
     }
-    LaunchedEffect(tileZoom, centerTileX, centerTileY) {
-        isLoading = true
-        mapData = loadNativeMapData(tileZoom, centerTileX, centerTileY)
-        isLoading = false
-    }
-    Box(
+    BoxWithConstraints(
         modifier.pointerInput(Unit) {
             detectTransformGestures { centroid, gesturePan, gestureZoom, _ ->
                 val oldZoom = mapZoom
@@ -1069,6 +1065,28 @@ private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Mod
             }
         }
     ) {
+        // Load enough tiles to cover the actual viewport (plus one ring), instead of
+        // a fixed 5x5 grid that left blank bands on tall screens.
+        val tileDisplayScale = 2.0.pow((mapZoom - tileZoom).toDouble())
+        val radiusX = (kotlin.math.ceil(constraints.maxWidth / 2.0 / (TILE_SIZE * tileDisplayScale)).toInt() + 1).coerceIn(2, 6)
+        val radiusY = (kotlin.math.ceil(constraints.maxHeight / 2.0 / (TILE_SIZE * tileDisplayScale)).toInt() + 1).coerceIn(2, 8)
+        LaunchedEffect(tileZoom, centerTileX, centerTileY, radiusX, radiusY) {
+            isLoading = true
+            loadNativeMapData(tileZoom, centerTileX, centerTileY, radiusX, radiusY) { partial ->
+                val previous = mapData
+                mapData = if (previous != null && previous.zoom == partial.zoom) {
+                    // Keep already-visible tiles while panning; drop ones far away.
+                    val kept = previous.tiles.filterKeys { (x, y) ->
+                        kotlin.math.abs(x - centerTileX) <= radiusX + 2 &&
+                            kotlin.math.abs(y - centerTileY) <= radiusY + 2
+                    }
+                    NativeMapData(partial.zoom, kept + partial.tiles)
+                } else {
+                    partial
+                }
+            }
+            isLoading = false
+        }
         Canvas(Modifier.fillMaxSize().background(Color(0xFFE4ECEA))) {
             val data = mapData ?: return@Canvas
             val center = Offset(size.width / 2f, size.height / 2f)
@@ -1259,37 +1277,57 @@ private fun mapWorldPoint(latitude: Double, longitude: Double, zoom: Int): Pair<
     return normalized.first * world to normalized.second * world
 }
 
-private suspend fun loadNativeMapData(zoom: Int, centerTileX: Int, centerTileY: Int): NativeMapData {
-    // Probe the center first. In rural areas the upstream can return a
-    // transparent placeholder for the whole zoom level; avoid downloading
-    // the remaining 24 tiles before falling back.
-    val centerTile = loadMapTileImage(zoom, centerTileX, centerTileY)
-    if (centerTile == null && zoom > MIN_MAP_ZOOM) {
-        return loadNativeMapDataAtZoom(zoom - 1, centerTileX / 2, centerTileY / 2)
-    }
-    val requested = loadNativeMapDataAtZoom(zoom, centerTileX, centerTileY)
+private suspend fun loadNativeMapData(
+    zoom: Int,
+    centerTileX: Int,
+    centerTileY: Int,
+    radiusX: Int,
+    radiusY: Int,
+    onPartial: (NativeMapData) -> Unit
+) {
+    val requested = loadNativeMapDataAtZoom(zoom, centerTileX, centerTileY, radiusX, radiusY, onPartial)
     val hasCenterTile = requested.tiles.keys.any { (x, y) -> x == centerTileX && y == centerTileY }
-    if ((requested.tiles.isNotEmpty() && hasCenterTile) || zoom <= MIN_MAP_ZOOM) return requested
+    if ((requested.tiles.isNotEmpty() && hasCenterTile) || zoom <= MIN_MAP_ZOOM) return
 
-    // Some rural AMap z17 tiles are transparent placeholders. Use the lower
-    // zoom source and let the renderer scale it so the location remains visible.
-    return loadNativeMapDataAtZoom(zoom - 1, centerTileX / 2, centerTileY / 2)
+    // Some rural AMap tiles are transparent placeholders. Use the lower zoom
+    // source and let the renderer scale it so the location remains visible.
+    loadNativeMapDataAtZoom(
+        zoom - 1,
+        centerTileX / 2,
+        centerTileY / 2,
+        radiusX / 2 + 1,
+        radiusY / 2 + 1,
+        onPartial
+    )
 }
 
-private suspend fun loadNativeMapDataAtZoom(zoom: Int, centerTileX: Int, centerTileY: Int): NativeMapData = coroutineScope {
+private suspend fun loadNativeMapDataAtZoom(
+    zoom: Int,
+    centerTileX: Int,
+    centerTileY: Int,
+    radiusX: Int,
+    radiusY: Int,
+    onPartial: (NativeMapData) -> Unit
+): NativeMapData = coroutineScope {
     val maxTile = (1 shl zoom) - 1
-    val coordinates = (-2..2).flatMap { dy ->
-        (-2..2).map { dx ->
-            (centerTileX + dx) to (centerTileY + dy).coerceIn(0, maxTile)
-        }
-    }.distinct()
-    val loaded = coordinates.map { (displayX, y) ->
+    // Center-out order so the most important tiles are requested first.
+    val coordinates = (-radiusY..radiusY).flatMap { dy ->
+        (-radiusX..radiusX).map { dx -> dx to dy }
+    }.sortedBy { (dx, dy) -> dx * dx + dy * dy }
+        .map { (dx, dy) -> (centerTileX + dx) to (centerTileY + dy).coerceIn(0, maxTile) }
+        .distinct()
+    val loaded = java.util.concurrent.ConcurrentHashMap<Pair<Int, Int>, androidx.compose.ui.graphics.ImageBitmap>()
+    coordinates.map { (displayX, y) ->
         async(Dispatchers.IO) {
             val requestX = ((displayX % (maxTile + 1)) + (maxTile + 1)) % (maxTile + 1)
-            loadMapTileImage(zoom, requestX, y)?.let { (displayX to y) to it }
+            loadMapTileImage(zoom, requestX, y)?.let { image ->
+                loaded[displayX to y] = image
+                // Show tiles as they arrive instead of waiting for the slowest one.
+                onPartial(NativeMapData(zoom = zoom, tiles = HashMap(loaded)))
+            }
         }
-    }.awaitAll().filterNotNull().toMap()
-    NativeMapData(zoom = zoom, tiles = loaded)
+    }.awaitAll()
+    NativeMapData(zoom = zoom, tiles = HashMap(loaded))
 }
 
 private suspend fun loadMapTileImage(zoom: Int, x: Int, y: Int): androidx.compose.ui.graphics.ImageBitmap? {

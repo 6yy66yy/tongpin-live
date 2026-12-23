@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import app.tongpin.live.data.Prefs
+import app.tongpin.live.data.SystemApps
 import org.json.JSONObject
 import java.util.UUID
 
@@ -72,12 +73,7 @@ class AppUsageAccessibilityService : AccessibilityService() {
         val ownIme = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
             ?.substringBefore('/')
         if (packageName == ownIme) return true
-        return packageName in setOf(
-            "com.android.systemui",
-            "com.android.launcher",
-            "com.android.launcher3",
-            "com.google.android.inputmethod.latin"
-        )
+        return SystemApps.isIgnoredSystemApp(packageName)
     }
 
     private fun sendAppStatus(packageName: String) {

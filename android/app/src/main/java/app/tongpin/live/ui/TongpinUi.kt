@@ -23,6 +23,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -110,6 +112,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -136,6 +139,7 @@ import app.tongpin.live.data.LocationFeed
 import app.tongpin.live.data.PairingState
 import app.tongpin.live.data.PartnerDeviceStatus
 import app.tongpin.live.data.Prefs
+import app.tongpin.live.data.SystemApps
 import app.tongpin.live.data.StatusEvent
 import app.tongpin.live.network.ApiClient
 import app.tongpin.live.util.AppCatalog
@@ -514,6 +518,8 @@ private fun MainScaffold(state: TongpinUiState, viewModel: TongpinViewModel) {
         when (state.selectedTab) {
             AppTab.HOME -> HomeScreen(
                 state.feed,
+                state.ownEvents,
+                state.deviceName,
                 state.location,
                 state.connectionState,
                 Modifier.padding(padding),
@@ -555,6 +561,8 @@ private fun RowScope.BottomNavItem(
 @Composable
 private fun HomeScreen(
     feed: FeedState,
+    ownEvents: List<StatusEvent>,
+    ownDeviceName: String,
     location: LocationFeed,
     connectionState: String,
     modifier: Modifier = Modifier,
@@ -586,12 +594,13 @@ private fun HomeScreen(
         }.orEmpty()
     }
     val onlineCount = devices.count { isRecentlyOnline(it.lastSeenAt) }
+    val visibleEvents = feed.events.filterNot { SystemApps.isIgnoredSystemApp(it.packageName) }
     LazyColumn(modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp)) {
         item {
             HomeTopBar(partner, connectionState, isRefreshing, onRefreshData)
         }
         item {
-            PresenceHero(partner, status, label, devices, connectionState)
+            PresencePager(partner, status, label, devices, connectionState, ownEvents, ownDeviceName)
         }
         item {
             Spacer(Modifier.height(14.dp))
@@ -612,14 +621,14 @@ private fun HomeScreen(
                     Text("最近动态", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                     Text("只保留最近 24 小时的实时变化", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
                 }
-                Text("${feed.events.size} 条", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("${visibleEvents.size} 条", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(10.dp))
         }
-        if (feed.events.isEmpty()) {
+        if (visibleEvents.isEmpty()) {
             item { EmptyState("对方的实时动态会出现在这里", Modifier.padding(horizontal = 18.dp)) }
         } else {
-            items(feed.events.take(20), key = { it.eventId ?: "${it.receivedAt}-${it.kind}" }) { event ->
+            items(visibleEvents.take(20), key = { it.eventId ?: "${it.receivedAt}-${it.kind}" }) { event ->
                 EventRow(event, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
             }
         }
@@ -774,6 +783,127 @@ private fun HomeTopBar(
 }
 
 @Composable
+private fun PresencePager(
+    partner: app.tongpin.live.data.DeviceSummary?,
+    status: StatusEvent?,
+    label: String,
+    devices: List<PartnerDeviceStatus>,
+    connectionState: String,
+    ownEvents: List<StatusEvent>,
+    ownDeviceName: String
+) {
+    // Swipe right to see your own presence card: what the partner sees of you.
+    val pagerState = rememberPagerState(pageCount = { 2 })
+    Column {
+        HorizontalPager(state = pagerState) { page ->
+            if (page == 0) {
+                PresenceHero(partner, status, label, devices, connectionState)
+            } else {
+                SelfPresenceHero(ownEvents, ownDeviceName, connectionState)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            repeat(2) { index ->
+                val selected = pagerState.currentPage == index
+                Box(
+                    Modifier.padding(horizontal = 3.dp)
+                        .size(width = if (selected) 16.dp else 6.dp, height = 6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                        )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelfPresenceHero(
+    ownEvents: List<StatusEvent>,
+    ownDeviceName: String,
+    connectionState: String
+) {
+    val hero = Color(0xFF17302A)
+    val accent = Color(0xFF83D6C4)
+    val mint = Color(0xFF83D6C4)
+    val status = ownEvents.firstOrNull { !SystemApps.isIgnoredSystemApp(it.packageName) }
+    val sharing = Prefs.sharingEnabled
+    var statusClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(status?.eventId, status?.startedAt) {
+        while (status != null) {
+            statusClock = System.currentTimeMillis()
+            delay(30_000L)
+        }
+    }
+    Card(colors = CardDefaults.cardColors(containerColor = hero), shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(52.dp).clip(RoundedCornerShape(18.dp)).background(accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                    Text(ownDeviceName.take(1).ifBlank { "我" }, color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp)
+                }
+                Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                    Text("我的此刻 · 对方看到的我", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(ownDeviceName, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(if (connectionState == "connected") mint else Color(0xFFFFC16E)))
+                    Text(connectionLabel(connectionState), color = Color.White.copy(alpha = 0.66f), fontSize = 10.sp, modifier = Modifier.padding(top = 5.dp))
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.08f)).padding(15.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(54.dp).clip(RoundedCornerShape(17.dp)).background(accent.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                        Icon(if (status?.kind == "screen_locked") Icons.Outlined.Lock else Icons.Outlined.AccessTime, null, tint = accent, modifier = Modifier.size(25.dp))
+                    }
+                    Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                        Text(
+                            when {
+                                !sharing -> "共享已暂停"
+                                status == null -> "等待状态上报"
+                                else -> "当前正在使用"
+                            },
+                            color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp
+                        )
+                        Text(
+                            when {
+                                !sharing -> "对方看不到你的状态"
+                                status == null -> "开启共享后即可看到"
+                                else -> status.appName ?: statusLabel(status).removePrefix("打开了 ")
+                            },
+                            color = Color.White.copy(alpha = if (sharing) 1f else 0.55f),
+                            fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp)
+                        )
+                        Text(
+                            if (status == null) "暂无本机动态"
+                            else "更新于 ${formatRelativeTime(status.receivedAt)} · ${statusDuration(status, statusClock)}",
+                            color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                HeroMetric(
+                    status?.batteryPercent?.let { if (status.isCharging == true) "$it% 充电中" else "$it%" } ?: "--",
+                    "本机电量"
+                )
+                HeroMetricDivider()
+                HeroMetric(if (sharing) "已开启" else "已暂停", "实时共享")
+                HeroMetricDivider()
+                HeroMetric(if (Prefs.locationSharingEnabled) "已开启" else "未开启", "位置共享")
+            }
+        }
+    }
+}
+
+@Composable
 private fun PresenceHero(
     partner: app.tongpin.live.data.DeviceSummary?,
     status: StatusEvent?,
@@ -792,9 +922,11 @@ private fun PresenceHero(
             delay(30_000L)
         }
     }
+    val partnerOnline = devices.any { isRecentlyOnline(it.lastSeenAt) }
     val locationSource = devices.firstOrNull { it.isLocationSource }?.name ?: "未开启"
     val batteries = devices.mapNotNull { it.batteryPercent }
-    val batterySummary = if (batteries.isEmpty()) "--" else "${batteries.sum() / batteries.size}%"
+    val batterySummary = if (batteries.isEmpty()) "--" else "${batteries.sum() / batteries.size}%" +
+        if (devices.any { it.isCharging == true }) " 充电中" else ""
     Card(colors = CardDefaults.cardColors(containerColor = hero), shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -817,9 +949,23 @@ private fun PresenceHero(
                         Icon(if (status?.kind == "screen_locked") Icons.Outlined.Lock else Icons.Outlined.AccessTime, null, tint = accent, modifier = Modifier.size(25.dp))
                     }
                     Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                        Text(if (status == null) "等待实时状态" else "当前正在使用", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
-                        Text(if (status == null) "打开共享后即可看到" else appName ?: label.removePrefix("打开了 "), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
-                        Text(if (status == null) "等待对方设备上线" else "更新于 ${formatRelativeTime(status.receivedAt)} · ${statusDuration(status, statusClock)}", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        Text(
+                            when {
+                                status == null -> "等待实时状态"
+                                partnerOnline -> "当前正在使用"
+                                else -> "最后状态 · 对方已离线"
+                            },
+                            color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp
+                        )
+                        Text(if (status == null) "打开共享后即可看到" else appName ?: label.removePrefix("打开了 "), color = Color.White.copy(alpha = if (partnerOnline) 1f else 0.55f), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+                        Text(
+                            when {
+                                status == null -> "等待对方设备上线"
+                                partnerOnline -> "更新于 ${formatRelativeTime(status.receivedAt)} · ${statusDuration(status, statusClock)}"
+                                else -> "更新于 ${formatRelativeTime(status.receivedAt)} · 离线前的最后状态"
+                            },
+                            color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp)
+                        )
                     }
                 }
             }
@@ -1045,7 +1191,10 @@ private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Mod
         }
     }
     BoxWithConstraints(
-        modifier.pointerInput(Unit) {
+        // Tiles are loaded one ring beyond the viewport and drawn at offsets
+        // outside this box; without clipping they paint over the header
+        // (title, route toggle, accuracy) above the map.
+        modifier.clipToBounds().pointerInput(Unit) {
             detectTransformGestures { centroid, gesturePan, gestureZoom, _ ->
                 val oldZoom = mapZoom
                 val nextZoom = (oldZoom + (kotlin.math.ln(gestureZoom.toDouble()) / kotlin.math.ln(2.0)).toFloat())
@@ -1344,7 +1493,8 @@ private suspend fun loadMapTileImage(zoom: Int, x: Int, y: Int): androidx.compos
 @Composable
 private fun HistoryScreen(state: TongpinUiState, viewModel: TongpinViewModel, modifier: Modifier = Modifier) {
     val isSelf = state.historyScope == HistoryScope.SELF
-    val events = if (isSelf) state.ownEvents else state.feed.events
+    val events = (if (isSelf) state.ownEvents else state.feed.events)
+        .filterNot { SystemApps.isIgnoredSystemApp(it.packageName) }
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 20.dp, bottom = 28.dp)) {
         item {
             Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {

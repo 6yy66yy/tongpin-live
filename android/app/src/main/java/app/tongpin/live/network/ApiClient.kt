@@ -173,6 +173,8 @@ object ApiClient {
 
     suspend fun getFeed(): FeedState = parseFeed(call("/api/v1/feed?limit=100", "GET"))
 
+    suspend fun getOwnEvents(): List<StatusEvent> = parseFeed(call("/api/v1/feed?scope=self&limit=100", "GET")).events
+
     suspend fun getLocation(): LocationFeed = parseLocationFeed(call("/api/v1/location?limit=200", "GET"))
 
     /**

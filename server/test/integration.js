@@ -134,6 +134,34 @@ async function run() {
     assert.strictEqual(feed.body.status.deviceName, "对象的手机");
     assert.strictEqual(feed.body.events[0].deviceName, "对象的手机");
 
+    const selfEmptyFeed = await request(port, "GET", "/tongpin/api/v1/feed?scope=self&limit=10", undefined, owner);
+    assert.strictEqual(selfEmptyFeed.status, 200);
+    assert.strictEqual(selfEmptyFeed.body.events.length, 0);
+    assert.strictEqual(selfEmptyFeed.body.partner, null);
+
+    const ownStatusAckPromise = waitForMessage(ownerSocket, (message) => message.type === "status_ack");
+    ownerSocket.send(JSON.stringify({
+      type: "status",
+      messageId: "message-status-integration-owner",
+      status: {
+        eventId: "event-integration-owner",
+        kind: "foreground_app",
+        packageName: "com.example.owner",
+        appName: "自己的应用",
+        startedAt: Date.now(),
+        screenState: "unlocked"
+      }
+    }));
+    const ownStatusAck = await ownStatusAckPromise;
+    assert.strictEqual(ownStatusAck.messageId, "message-status-integration-owner");
+    const selfFeed = await request(port, "GET", "/tongpin/api/v1/feed?scope=self&limit=10", undefined, owner);
+    assert.strictEqual(selfFeed.status, 200);
+    assert.strictEqual(selfFeed.body.events.length, 1);
+    assert.strictEqual(selfFeed.body.events[0].appName, "自己的应用");
+    assert.strictEqual(selfFeed.body.events[0].deviceName, "我的新手机");
+    assert.strictEqual(selfFeed.body.partner, null);
+    assert.strictEqual(feed.body.events.length, 1);
+
     const renamedPartner = await request(port, "PATCH", "/tongpin/api/v1/me", { name: "对象的新手机" }, joining);
     assert.strictEqual(renamedPartner.status, 200);
     const renamedFeed = await request(port, "GET", "/tongpin/api/v1/feed?limit=10", undefined, owner);

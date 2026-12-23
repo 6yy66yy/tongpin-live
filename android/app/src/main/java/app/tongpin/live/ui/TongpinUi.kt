@@ -523,7 +523,7 @@ private fun MainScaffold(state: TongpinUiState, viewModel: TongpinViewModel) {
                 viewModel::requestPartnerLocation
             ) { viewModel.chooseTab(AppTab.MAP) }
             AppTab.MAP -> MapModuleScreen(state.location, state.isLocationRefreshing, viewModel::requestPartnerLocation, Modifier.padding(padding))
-            AppTab.HISTORY -> HistoryScreen(state.feed, Modifier.padding(padding))
+            AppTab.HISTORY -> HistoryScreen(state, viewModel, Modifier.padding(padding))
             AppTab.SETTINGS -> SettingsScreen(state, viewModel, Modifier.padding(padding))
             AppTab.PRIVACY -> PrivacyAppsScreen(state, viewModel, Modifier.padding(padding))
         }
@@ -1342,7 +1342,9 @@ private suspend fun loadMapTileImage(zoom: Int, x: Int, y: Int): androidx.compos
 }
 
 @Composable
-private fun HistoryScreen(feed: FeedState, modifier: Modifier = Modifier) {
+private fun HistoryScreen(state: TongpinUiState, viewModel: TongpinViewModel, modifier: Modifier = Modifier) {
+    val isSelf = state.historyScope == HistoryScope.SELF
+    val events = if (isSelf) state.ownEvents else state.feed.events
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 20.dp, bottom = 28.dp)) {
         item {
             Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
@@ -1354,11 +1356,19 @@ private fun HistoryScreen(feed: FeedState, modifier: Modifier = Modifier) {
                         Text("动态记录", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
                         Text("最近 24 小时的状态变化", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
                     }
-                    Text("${feed.events.size} 条", color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    IconButton(onClick = viewModel::refresh, enabled = !state.isBusy) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "刷新动态", tint = MaterialTheme.colorScheme.secondary)
+                    }
                 }
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ModeButton("对方动态", !isSelf, Modifier.weight(1f)) { viewModel.chooseHistoryScope(HistoryScope.PARTNER) }
+                    ModeButton("本机动态", isSelf, Modifier.weight(1f)) { viewModel.chooseHistoryScope(HistoryScope.SELF) }
+                }
+                Text("${events.size} 条", color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
             }
         }
-        if (feed.events.isEmpty()) {
+        if (events.isEmpty()) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1367,13 +1377,20 @@ private fun HistoryScreen(feed: FeedState, modifier: Modifier = Modifier) {
                 ) {
                     Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Outlined.History, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-                        Text("还没有可回看的动态", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
-                        Text("配对并开启共享后，最近 24 小时的状态会显示在这里", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 5.dp))
+                        Text(if (isSelf) "还没有本机动态" else "还没有可回看的动态", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+                        Text(
+                            if (isSelf) "开启实时共享后，当前设备的 App 使用与状态变化会显示在这里"
+                            else "配对并开启共享后，最近 24 小时的状态会显示在这里",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 5.dp)
+                        )
                     }
                 }
             }
         }
-        else items(feed.events, key = { it.eventId ?: "${it.receivedAt}-${it.kind}" }) { event -> EventRow(event, detailed = true, modifier = Modifier.padding(vertical = 4.dp)) }
+        else items(events, key = { it.eventId ?: "${it.receivedAt}-${it.kind}-${it.deviceId.orEmpty()}" }) { event -> EventRow(event, detailed = true, modifier = Modifier.padding(vertical = 4.dp)) }
     }
 }
 

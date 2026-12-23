@@ -525,6 +525,23 @@ function createDatabase(databasePath) {
           .map(clone)
       };
     },
+    getOwnFeed(deviceId, limit) {
+      const device = getDeviceInternal(deviceId);
+      if (!device) return { events: [] };
+      const ids = memberDeviceIds(device.member_id);
+      const attachDeviceName = (row) => row ? {
+        ...row,
+        device_name: getDeviceInternal(row.device_id)?.name || row.device_name || null
+      } : row;
+      return {
+        events: state.events
+          .filter((event) => ids.includes(event.device_id))
+          .sort((a, b) => b.received_at - a.received_at)
+          .slice(0, limit)
+          .map(attachDeviceName)
+          .map(clone)
+      };
+    },
     getPartnerLocationFeed(deviceId, limit) {
       const ids = this.getPartnerDeviceIds(deviceId);
       if (ids.length === 0) return { partner: null, current: null, points: [] };

@@ -532,9 +532,10 @@ function createTongpinServer(options = {}) {
     if (req.method === "GET" && route === `${basePath}/api/v1/feed`) {
       const requested = Number(requestUrl.searchParams.get("limit") || 50);
       const limit = Math.max(1, Math.min(200, Number.isFinite(requested) ? Math.trunc(requested) : 50));
-      const feed = db.getPartnerFeed(device.id, limit);
+      const scope = requestUrl.searchParams.get("scope") === "self" ? "self" : "partner";
+      const feed = scope === "self" ? db.getOwnFeed(device.id, limit) : db.getPartnerFeed(device.id, limit);
       return json(res, 200, {
-        partner: feed.partner,
+        partner: feed.partner || null,
         status: toPublicStatus(feed.status),
         devices: (feed.devices || []).map(toPublicDeviceStatus),
         events: feed.events.map(toPublicStatus)

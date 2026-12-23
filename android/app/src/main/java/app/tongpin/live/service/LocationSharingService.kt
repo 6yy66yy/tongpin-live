@@ -19,6 +19,7 @@ import android.hardware.TriggerEvent
 import android.hardware.TriggerEventListener
 import android.location.LocationManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
@@ -40,6 +41,21 @@ class LocationSharingService : Service() {
     private var significantMotionSensor: Sensor? = null
     private var significantMotionArmed = false
     private var lastStepAt = 0L
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            // If no point has been published well past the heartbeat, the
+            // providers have gone silent (filtered, killed, or no fix):
+            // actively request a current location instead of waiting.
+            val heartbeat = if (trackingMode == TrackingMode.IDLE) IDLE_HEARTBEAT_MS else MOVING_HEARTBEAT_MS
+            if (Prefs.locationSharingEnabled &&
+                System.currentTimeMillis() - lastPublishedAt > heartbeat + WATCHDOG_GRACE_MS
+            ) {
+                requestCurrentLocation()
+            }
+            watchdogHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
+        }
+    }
 
     // Hardware significant-motion sensor: near-zero power while still, fires
     // when the phone starts moving. Lets idle mode drop GPS entirely and
@@ -86,6 +102,7 @@ class LocationSharingService : Service() {
         locationManager = getSystemService(LocationManager::class.java)
         setupMotionSensors()
         configureUpdates()
+        watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -140,7 +157,12 @@ class LocationSharingService : Service() {
             }
         }
         runCatching {
-            locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, networkInterval, distance, listener, Looper.getMainLooper())
+            // Idle sentinel: no distance filter. A stationary phone would
+            // otherwise never receive callbacks, and the heartbeat publish
+            // (evaluated only on callbacks) would never fire. The publish
+            // gate still limits actual uploads to 100 m / heartbeat.
+            val networkDistance = if (trackingMode == TrackingMode.IDLE) 0f else distance
+            locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, networkInterval, networkDistance, listener, Looper.getMainLooper())
             updatesRegistered = true
         }
         if (trackingMode == TrackingMode.IDLE) armSignificantMotion()
@@ -315,6 +337,7 @@ class LocationSharingService : Service() {
     }
 
     override fun onDestroy() {
+        watchdogHandler.removeCallbacks(watchdogRunnable)
         if (::locationManager.isInitialized) runCatching { locationManager.removeUpdates(listener) }
         updatesRegistered = false
         significantMotionSensor?.let { sensor ->
@@ -352,6 +375,8 @@ class LocationSharingService : Service() {
         private const val MOVING_HEARTBEAT_MS = 5 * 60_000L
         private const val IDLE_HEARTBEAT_MS = 10 * 60_000L
         private const val STEP_THROTTLE_MS = 30_000L
+        private const val WATCHDOG_INTERVAL_MS = 5 * 60_000L
+        private const val WATCHDOG_GRACE_MS = 2 * 60_000L
 
         fun start(context: Context) = startService(context, Intent(context, LocationSharingService::class.java))
 

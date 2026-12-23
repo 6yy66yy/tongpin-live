@@ -72,17 +72,30 @@ class LocationSharingService : Service() {
         if (updatesRegistered && !force) return
         if (updatesRegistered) runCatching { locationManager.removeUpdates(listener) }
         updatesRegistered = false
-        val interval = if (trackingMode == TrackingMode.MOVING) MOVING_INTERVAL_MS else IDLE_INTERVAL_MS
-        val distance = if (trackingMode == TrackingMode.MOVING) MOVING_DISTANCE_METERS else IDLE_DISTANCE_METERS
+        // Sampling is what costs battery, so intervals are deliberately long:
+        // this is a "which place did they go to" granularity, not a track log.
+        val gpsInterval = when (trackingMode) {
+            TrackingMode.MOVING, TrackingMode.FAST -> MOVING_INTERVAL_MS
+            TrackingMode.IDLE -> IDLE_GPS_INTERVAL_MS
+        }
+        // While idle, network location stays on a shorter leash as a cheap
+        // sentinel so leaving a place is noticed within a couple of minutes
+        // instead of waiting for the next GPS fix.
+        val networkInterval = if (trackingMode == TrackingMode.IDLE) IDLE_NETWORK_INTERVAL_MS else MOVING_INTERVAL_MS
+        val distance = when (trackingMode) {
+            TrackingMode.MOVING -> MOVING_DISTANCE_METERS
+            TrackingMode.FAST -> FAST_DISTANCE_METERS
+            TrackingMode.IDLE -> IDLE_DISTANCE_METERS
+        }
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (fine) {
             runCatching {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, interval, distance, listener, Looper.getMainLooper())
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsInterval, distance, listener, Looper.getMainLooper())
                 updatesRegistered = true
             }
         }
         runCatching {
-            locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, interval, distance, listener, Looper.getMainLooper())
+            locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, networkInterval, distance, listener, Looper.getMainLooper())
             updatesRegistered = true
         }
         publishRecentCachedLocation()
@@ -106,15 +119,43 @@ class LocationSharingService : Service() {
     private fun observeMovement(location: Location) {
         val now = System.currentTimeMillis()
         val previous = lastMotionLocation
-        val moved = previous == null || previous.distanceTo(location) >= MOVEMENT_THRESHOLD_METERS ||
-            (location.hasSpeed() && location.speed >= MOVEMENT_SPEED_METERS_PER_SECOND)
+        // Indoor GPS drift easily exceeds 100 m. Discount the fix accuracy so
+        // drift alone neither counts as movement nor keeps the service in the
+        // high-frequency mode; very coarse fixes do not judge movement at all.
+        val accuracy = location.accuracy.coerceAtLeast(1f)
+        val displacement = previous?.distanceTo(location) ?: 0f
+        val effectiveThreshold = maxOf(MOVEMENT_THRESHOLD_METERS, accuracy * 1.5f)
+        val speed = if (location.hasSpeed()) location.speed else 0f
+        val moved = previous == null ||
+            (accuracy <= MAX_MOVEMENT_ACCURACY_METERS && displacement >= effectiveThreshold) ||
+            speed >= MOVEMENT_SPEED_METERS_PER_SECOND
         if (moved) lastMovementAt = now
         lastMotionLocation = Location(location)
-        val nextMode = if (now - lastMovementAt >= IDLE_AFTER_MS) TrackingMode.IDLE else TrackingMode.MOVING
+        val nextMode = when {
+            now - lastMovementAt >= IDLE_AFTER_MS -> TrackingMode.IDLE
+            speed >= FAST_SPEED_METERS_PER_SECOND -> TrackingMode.FAST
+            trackingMode == TrackingMode.FAST && speed >= FAST_EXIT_SPEED_METERS_PER_SECOND -> TrackingMode.FAST
+            else -> TrackingMode.MOVING
+        }
         if (nextMode != trackingMode) {
+            val wasIdle = trackingMode == TrackingMode.IDLE
             trackingMode = nextMode
             configureUpdates(force = true)
-            updateNotification(if (trackingMode == TrackingMode.MOVING) "移动中，保持实时定位" else "位置稳定，已进入省电定位")
+            updateNotification(
+                when (trackingMode) {
+                    TrackingMode.IDLE -> "位置稳定，已进入省电定位"
+                    TrackingMode.FAST -> "快速移动中，定位已降频"
+                    TrackingMode.MOVING -> "移动中，保持位置共享"
+                }
+            )
+            when {
+                // Departure: publish right away instead of waiting for the
+                // next scheduled fix.
+                wasIdle -> publishBestLocation(location, force = true)
+                // Arrival: publish a final point so the last location is the
+                // place itself, not somewhere up to 100 m short of it.
+                nextMode == TrackingMode.IDLE -> publishBestLocation(location, force = true)
+            }
         }
     }
 
@@ -135,7 +176,7 @@ class LocationSharingService : Service() {
                             // GPS and network callbacks can arrive in either order. Let the
                             // normal quality gate reject a late, stale network result instead
                             // of allowing it to overwrite a more accurate GPS fix.
-                            publishBestLocation(it)
+                            publishBestLocation(it, force = true)
                         }
                     }
                 }
@@ -145,7 +186,7 @@ class LocationSharingService : Service() {
                     locationManager.requestSingleUpdate(provider, object : LocationListener {
                         override fun onLocationChanged(location: Location) {
                             observeMovement(location)
-                            publishBestLocation(location)
+                            publishBestLocation(location, force = true)
                         }
                     }, Looper.getMainLooper())
                 }
@@ -160,6 +201,15 @@ class LocationSharingService : Service() {
         if (recordedAt < now - 10 * 60 * 1000L || recordedAt > now + 60 * 1000L) return
 
         val previous = lastPublishedLocation
+        if (!force && previous != null) {
+            // Publish gate: a new point must be at least 100 m from the last
+            // published one, unless the heartbeat is due. This keeps dual
+            // GPS/network callbacks from publishing more often than intended.
+            val elapsed = now - lastPublishedAt
+            val heartbeat = if (trackingMode == TrackingMode.IDLE) IDLE_HEARTBEAT_MS else MOVING_HEARTBEAT_MS
+            if (elapsed < MIN_PUBLISH_INTERVAL_MS) return
+            if (elapsed < heartbeat && previous.distanceTo(location) < PUBLISH_DISTANCE_METERS) return
+        }
         val recent = now - lastPublishedAt < 2 * 60 * 1000L
         if (!force && previous != null && recent) {
             val coarseReplacingGps = location.provider == LocationManager.NETWORK_PROVIDER &&
@@ -204,20 +254,31 @@ class LocationSharingService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private enum class TrackingMode { MOVING, IDLE }
+    private enum class TrackingMode { MOVING, FAST, IDLE }
 
     companion object {
         const val ACTION_STOP = "app.tongpin.live.STOP_LOCATION"
         const val ACTION_IMMEDIATE = "app.tongpin.live.IMMEDIATE_LOCATION"
         private const val CHANNEL_ID = "tongpin_location"
         private const val NOTIFICATION_ID = 2202
-        private const val MOVING_INTERVAL_MS = 30_000L
-        private const val MOVING_DISTANCE_METERS = 20f
-        private const val IDLE_INTERVAL_MS = 180_000L
+        // Place-level granularity: roughly one point per 100 m while moving
+        // (about every 70 s walking), a 10-minute heartbeat while idle.
+        private const val MOVING_INTERVAL_MS = 60_000L
+        private const val MOVING_DISTANCE_METERS = 100f
+        private const val FAST_DISTANCE_METERS = 300f
+        private const val IDLE_GPS_INTERVAL_MS = 600_000L
+        private const val IDLE_NETWORK_INTERVAL_MS = 120_000L
         private const val IDLE_DISTANCE_METERS = 100f
         private const val IDLE_AFTER_MS = 5 * 60_000L
-        private const val MOVEMENT_THRESHOLD_METERS = 30f
+        private const val MOVEMENT_THRESHOLD_METERS = 100f
+        private const val MAX_MOVEMENT_ACCURACY_METERS = 100f
         private const val MOVEMENT_SPEED_METERS_PER_SECOND = 0.7f
+        private const val FAST_SPEED_METERS_PER_SECOND = 8f
+        private const val FAST_EXIT_SPEED_METERS_PER_SECOND = 5f
+        private const val PUBLISH_DISTANCE_METERS = 100f
+        private const val MIN_PUBLISH_INTERVAL_MS = 20_000L
+        private const val MOVING_HEARTBEAT_MS = 5 * 60_000L
+        private const val IDLE_HEARTBEAT_MS = 10 * 60_000L
 
         fun start(context: Context) = startService(context, Intent(context, LocationSharingService::class.java))
 

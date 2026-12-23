@@ -65,6 +65,7 @@ data class TongpinUiState(
     val connectionState: String = "unknown",
     val selectedTab: AppTab = AppTab.HOME,
     val installedApps: List<InstalledApp> = emptyList(),
+    val hiddenPackages: Set<String> = emptySet(),
     val isBusy: Boolean = false,
     val isLocationRefreshing: Boolean = false,
     val error: String? = null
@@ -264,7 +265,7 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
         if (tab == AppTab.PRIVACY && _state.value.installedApps.isEmpty()) {
             viewModelScope.launch {
                 val apps = AppCatalog.load(getApplication())
-                update { it.copy(installedApps = apps) }
+                update { it.copy(installedApps = apps, hiddenPackages = Prefs.hiddenPackages) }
             }
         }
     }
@@ -518,7 +519,9 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
         val current = Prefs.hiddenPackages.toMutableSet()
         if (hidden) current += packageName else current -= packageName
         Prefs.hiddenPackages = current
-        update { it.copy(error = null) }
+        // Drive the switch from UI state: reading SharedPreferences directly
+        // in composition never recomposes, so toggles looked stuck.
+        update { it.copy(hiddenPackages = current.toSet(), error = null) }
     }
 
     fun unpair() {

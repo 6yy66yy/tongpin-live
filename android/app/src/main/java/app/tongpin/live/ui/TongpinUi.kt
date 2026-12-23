@@ -2340,7 +2340,7 @@ private fun PrivacyAppsScreen(state: TongpinUiState, viewModel: TongpinViewModel
                     Text("敏感 App", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text("隐藏后只播报“打开了私密 App”", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 }
-                Text("${Prefs.hiddenPackages.size} 个已隐藏", color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp)
+                Text("${state.hiddenPackages.size} 个已隐藏", color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp)
             }
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -2377,7 +2377,7 @@ private fun PrivacyAppsScreen(state: TongpinUiState, viewModel: TongpinViewModel
                         Text(app.label, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(app.packageName, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     }
-                    Switch(app.packageName in Prefs.hiddenPackages, { viewModel.toggleHidden(app.packageName, it) })
+                    Switch(app.packageName in state.hiddenPackages, { viewModel.toggleHidden(app.packageName, it) })
                 }
             }
         }

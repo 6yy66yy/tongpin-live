@@ -542,6 +542,21 @@ function createDatabase(databasePath) {
           .map(clone)
       };
     },
+    getOwnLocationFeed(deviceId, limit) {
+      const device = getDeviceInternal(deviceId);
+      if (!device) return { partner: null, current: null, points: [] };
+      const ids = memberDeviceIds(device.member_id);
+      const points = state.location_events.filter((point) => ids.includes(point.device_id)).sort((a, b) => b.recorded_at - a.recorded_at);
+      const attachDeviceName = (point) => point ? {
+        ...point,
+        device_name: getDeviceInternal(point.device_id)?.name || point.device_name || null
+      } : null;
+      return {
+        partner: null,
+        current: clone(attachDeviceName(points[0])),
+        points: points.slice(0, limit).map(attachDeviceName).map(clone)
+      };
+    },
     getPartnerLocationFeed(deviceId, limit) {
       const ids = this.getPartnerDeviceIds(deviceId);
       if (ids.length === 0) return { partner: null, current: null, points: [] };

@@ -15,6 +15,11 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.LruCache
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.Checkbox
+import kotlinx.coroutines.Job
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -33,6 +38,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,6 +53,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryFull
 import androidx.compose.material.icons.outlined.Check
@@ -136,6 +143,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.tongpin.live.data.FeedState
 import app.tongpin.live.data.LocationFeed
+import app.tongpin.live.data.LocationPoint
 import app.tongpin.live.data.PairingState
 import app.tongpin.live.data.PartnerDeviceStatus
 import app.tongpin.live.data.Prefs
@@ -528,7 +536,7 @@ private fun MainScaffold(state: TongpinUiState, viewModel: TongpinViewModel) {
                 state.isLocationRefreshing,
                 viewModel::requestPartnerLocation
             ) { viewModel.chooseTab(AppTab.MAP) }
-            AppTab.MAP -> MapModuleScreen(state.location, state.isLocationRefreshing, viewModel::requestPartnerLocation, Modifier.padding(padding))
+            AppTab.MAP -> MapModuleScreen(state, viewModel::requestPartnerLocation, Modifier.padding(padding))
             AppTab.HISTORY -> HistoryScreen(state, viewModel, Modifier.padding(padding))
             AppTab.SETTINGS -> SettingsScreen(state, viewModel, Modifier.padding(padding))
             AppTab.PRIVACY -> PrivacyAppsScreen(state, viewModel, Modifier.padding(padding))
@@ -656,29 +664,111 @@ private fun QuickStatCard(title: String, value: String, icon: androidx.compose.u
     }
 }
 
+private data class MapDevice(
+    val id: String,
+    val name: String,
+    val isSelf: Boolean,
+    val current: LocationPoint?,
+    val points: List<LocationPoint>,
+    val batteryPercent: Int?,
+    val isCharging: Boolean?,
+    val online: Boolean
+) {
+    val color: Color get() = if (isSelf) Color(0xFF2E8B72) else Color(0xFFD95B53)
+}
+
 @Composable
 private fun MapModuleScreen(
-    location: LocationFeed,
-    isRefreshing: Boolean,
+    state: TongpinUiState,
     onRefreshLocation: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showRoute by remember { mutableStateOf(false) }
-    val availableDevices = (listOfNotNull(location.current) + location.points)
-        .filter { !it.deviceId.isNullOrBlank() }
-        .distinctBy { it.deviceId }
-        .take(2)
-    var selectedDeviceId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(location.current?.deviceId, availableDevices.map { it.deviceId }) {
-        val ids = availableDevices.mapNotNull { it.deviceId }
-        if (selectedDeviceId !in ids) selectedDeviceId = location.current?.deviceId?.takeIf { it in ids } ?: ids.firstOrNull()
+    val location = state.location
+    val ownLocation = state.ownLocation
+    val partnerDevices = state.feed.devices.ifEmpty {
+        location.partner?.let {
+            listOf(PartnerDeviceStatus(id = it.id, name = it.name, lastSeenAt = it.lastSeenAt))
+        }.orEmpty()
     }
-    val selectedPoints = location.points.filter { point ->
-        selectedDeviceId == null || point.deviceId == selectedDeviceId
+    val devices = buildList {
+        partnerDevices.forEach { device ->
+            val points = location.points.filter { it.deviceId == device.id }
+            add(
+                MapDevice(
+                    id = device.id,
+                    name = device.name,
+                    isSelf = false,
+                    current = points.maxByOrNull { it.recordedAt }
+                        ?: location.current?.takeIf { it.deviceId == device.id },
+                    points = points,
+                    batteryPercent = device.batteryPercent,
+                    isCharging = device.isCharging,
+                    online = isRecentlyOnline(device.lastSeenAt)
+                )
+            )
+        }
+        if (isEmpty() && location.current != null) {
+            add(
+                MapDevice(
+                    id = location.current.deviceId ?: "partner",
+                    name = location.current.deviceName ?: location.partner?.name ?: "对方设备",
+                    isSelf = false,
+                    current = location.current,
+                    points = location.points,
+                    batteryPercent = null,
+                    isCharging = null,
+                    online = false
+                )
+            )
+        }
+        val ownStatus = state.ownEvents.firstOrNull()
+        add(
+            MapDevice(
+                id = Prefs.deviceId ?: "self",
+                name = state.deviceName,
+                isSelf = true,
+                current = ownLocation.current ?: ownLocation.points.maxByOrNull { it.recordedAt },
+                points = ownLocation.points,
+                batteryPercent = ownStatus?.batteryPercent,
+                isCharging = ownStatus?.isCharging,
+                online = state.connectionState == "connected"
+            )
+        )
     }
-    val selectedCurrent = location.current?.takeIf { selectedDeviceId == null || it.deviceId == selectedDeviceId }
-        ?: selectedPoints.maxByOrNull { it.recordedAt }
-    val selectedLocation = location.copy(current = selectedCurrent, points = selectedPoints)
+    val locatedDevices = devices.filter { it.current != null }
+    // Selection state machine: null = both people framed; a device id =
+    // single-person focus. Following is separate from selection so manually
+    // panning the map does not lose the selection (or the route toggle).
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var following by remember { mutableStateOf(true) }
+    var routeByDevice by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(locatedDevices.map { it.id }) {
+        if (selectedId != null && locatedDevices.none { it.id == selectedId }) {
+            selectedId = null
+            following = true
+        }
+    }
+    val selected = devices.firstOrNull { it.id == selectedId }
+    fun onDeviceTap(device: MapDevice) {
+        if (device.current == null) {
+            notice = "${device.name} 未共享位置"
+            return
+        }
+        notice = null
+        when {
+            selectedId == device.id && following -> {
+                // Tap again while following: deselect, back to both.
+                selectedId = null
+                following = true
+            }
+            selectedId == device.id -> following = true // recenter
+            else -> {
+                selectedId = device.id
+                following = true
+            }
+        }
+    }
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 15.dp),
@@ -690,7 +780,12 @@ private fun MapModuleScreen(
             Column(Modifier.weight(1f).padding(start = 13.dp)) {
                 Text("位置地图", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
                 Text(
-                    if (selectedCurrent == null) "等待对方共享位置" else "${selectedCurrent.deviceName ?: "对方设备"} · ${formatTime(selectedCurrent.receivedAt)}",
+                    when {
+                        locatedDevices.isEmpty() -> "等待位置共享"
+                        selected != null -> "${selected.name} · 更新于 ${formatRelativeTime(selected.current?.receivedAt ?: 0L)}" +
+                            (selected.current?.let { " · 精度 ${it.accuracy.toInt()} 米" } ?: "")
+                        else -> "双人位置 · 点头像聚焦单人"
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 3.dp),
@@ -700,50 +795,204 @@ private fun MapModuleScreen(
             }
             IconButton(
                 onClick = onRefreshLocation,
-                enabled = !isRefreshing,
+                enabled = !state.isLocationRefreshing,
                 modifier = Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.surface)
             ) {
-                if (isRefreshing) {
+                if (state.isLocationRefreshing) {
                     CircularProgressIndicator(modifier = Modifier.size(19.dp), strokeWidth = 2.dp)
                 } else {
                     Icon(Icons.Outlined.Refresh, contentDescription = "刷新定位")
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AssistChip(onClick = { showRoute = !showRoute }, enabled = selectedPoints.size > 1, leadingIcon = {
-                Icon(Icons.Outlined.History, null, modifier = Modifier.size(18.dp))
-            }, label = { Text(if (showRoute) "隐藏路线" else "显示路线") })
-            Spacer(Modifier.weight(1f))
-            selectedCurrent?.let {
-                Text("精度 ${it.accuracy.toInt()} 米", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-            }
-        }
-        if (availableDevices.size > 1) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            PartnerMap(
+                devices = devices,
+                selectedId = selectedId,
+                following = following,
+                showRoute = selectedId?.let { routeByDevice[it] == true } == true,
+                onDeviceTap = ::onDeviceTap,
+                onUserPan = { if (selectedId != null) following = false },
+                modifier = Modifier.fillMaxSize()
+            )
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                availableDevices.forEach { point ->
-                    val id = point.deviceId
-                    FilterChip(
-                        selected = selectedDeviceId == id,
-                        onClick = { selectedDeviceId = id; showRoute = false },
-                        label = { Text(point.deviceName ?: "对方设备", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingIcon = { Icon(deviceIcon(point.deviceName.orEmpty()), null, modifier = Modifier.size(17.dp)) },
-                        modifier = Modifier.weight(1f)
+                if (selected != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.95f))
+                                .clickable {
+                                    routeByDevice = routeByDevice + (selected.id to !(routeByDevice[selected.id] == true))
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = routeByDevice[selected.id] == true,
+                                onCheckedChange = { checked ->
+                                    routeByDevice = routeByDevice + (selected.id to checked)
+                                },
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text("显示轨迹", color = Color(0xFF243B3B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (notice != null) {
+                    Text(
+                        notice!!,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF172B2B).copy(alpha = 0.88f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                     )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                        .background(Color.White.copy(alpha = 0.95f))
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MapDeviceListItem(
+                        label = "双人",
+                        initial = "双",
+                        batteryPercent = null,
+                        isCharging = null,
+                        online = locatedDevices.isNotEmpty(),
+                        selected = selectedId == null,
+                        enabled = locatedDevices.isNotEmpty(),
+                        accent = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedId = null
+                        following = true
+                        notice = null
+                    }
+                    devices.forEach { device ->
+                        MapDeviceListItem(
+                            label = if (device.isSelf) "我" else device.name,
+                            initial = device.name.take(1).ifBlank { if (device.isSelf) "我" else "TA" },
+                            batteryPercent = device.batteryPercent,
+                            isCharging = device.isCharging,
+                            online = device.online,
+                            selected = selectedId == device.id,
+                            enabled = device.current != null,
+                            accent = device.color,
+                            modifier = Modifier.weight(1f)
+                        ) { onDeviceTap(device) }
+                    }
                 }
             }
         }
-        PartnerMap(
-            location = selectedLocation,
-            showRoute = showRoute,
-            modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)
+    }
+}
+
+@Composable
+private fun MapDeviceListItem(
+    label: String,
+    initial: String,
+    batteryPercent: Int?,
+    isCharging: Boolean?,
+    online: Boolean,
+    selected: Boolean,
+    enabled: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp))
+            .background(if (selected) accent.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable { onClick() }
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            BatteryRingAvatar(
+                initial = initial,
+                batteryPercent = batteryPercent,
+                accent = accent,
+                enabled = enabled
+            )
+            if (isCharging == true) {
+                Box(
+                    Modifier.align(Alignment.BottomEnd).size(16.dp).clip(CircleShape)
+                        .background(Color(0xFF2E8B72)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Outlined.Bolt, null, tint = Color.White, modifier = Modifier.size(11.dp))
+                }
+            }
+            Box(
+                Modifier.align(Alignment.TopEnd).size(9.dp).clip(CircleShape)
+                    .background(if (online) Color(0xFF2E8B72) else Color(0xFFB9C4C2))
+            )
+        }
+        Text(
+            label,
+            color = if (enabled) Color(0xFF243B3B) else Color(0xFF9AA8A6),
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp)
         )
+    }
+}
+
+/** Avatar with a battery progress ring: green above 30%, yellow 10-30%, red below 10%. */
+@Composable
+private fun BatteryRingAvatar(
+    initial: String,
+    batteryPercent: Int?,
+    accent: Color,
+    enabled: Boolean
+) {
+    val ringColor = when {
+        batteryPercent == null -> Color(0xFFD5DEDC)
+        batteryPercent < 10 -> Color(0xFFE56B5D)
+        batteryPercent <= 30 -> Color(0xFFE8A13A)
+        else -> Color(0xFF2E8B72)
+    }
+    Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = 4.dp.toPx()
+            val inset = stroke / 2f
+            drawArc(
+                color = Color(0xFFE4ECEA),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                style = Stroke(width = stroke)
+            )
+            if (batteryPercent != null) {
+                drawArc(
+                    color = ringColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * batteryPercent.coerceIn(0, 100) / 100f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                    style = Stroke(width = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                )
+            }
+        }
+        Box(
+            Modifier.size(40.dp).clip(CircleShape)
+                .background(if (enabled) accent else Color(0xFFB9C4C2)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(initial, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+        }
     }
 }
 
@@ -1160,17 +1409,74 @@ private fun StatusSummaryCard(status: StatusEvent?, label: String) {
 }
 
 @Composable
-private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Modifier = Modifier) {
+private fun PartnerMap(
+    devices: List<MapDevice>,
+    selectedId: String?,
+    following: Boolean,
+    showRoute: Boolean,
+    onDeviceTap: (MapDevice) -> Unit,
+    onUserPan: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     var mapData by remember { mutableStateOf<NativeMapData?>(null) }
     var mapZoom by remember { mutableFloatStateOf(15f) }
     var centerX by remember { mutableStateOf<Double?>(null) }
     var centerY by remember { mutableStateOf<Double?>(null) }
-    var followingLocation by remember { mutableStateOf(true) }
-    var displayedDeviceId by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
-    val routeColor = MaterialTheme.colorScheme.primary
-    val fallbackCenter = location.current ?: location.points.firstOrNull()
-    val fallbackNormalized = normalizedMapPoint(fallbackCenter?.latitude ?: 31.2304, fallbackCenter?.longitude ?: 121.4737)
+    val scope = rememberCoroutineScope()
+    var cameraJob by remember { mutableStateOf<Job?>(null) }
+    val located = devices.filter { it.current != null }
+    val selected = devices.firstOrNull { it.id == selectedId && it.current != null }
+
+    fun normalizedOf(device: MapDevice): Pair<Double, Double> =
+        normalizedMapPoint(device.current!!.latitude, device.current.longitude)
+
+    // Camera target for the current selection state. Both mode frames every
+    // located device; single mode centers the selected device.
+    fun cameraTarget(viewportWidth: Int, viewportHeight: Int): Triple<Double, Double, Float>? {
+        if (located.isEmpty()) return null
+        if (selected != null && following) {
+            val point = normalizedOf(selected)
+            return Triple(point.first, point.second, maxOf(mapZoom, 16f).coerceAtMost(MAX_MAP_ZOOM.toFloat()))
+        }
+        if (selected != null) return null // free camera, do not move
+        if (located.size == 1) {
+            val point = normalizedOf(located.first())
+            return Triple(point.first, point.second, 15f)
+        }
+        val points = located.map { normalizedOf(it) }
+        val minX = points.minOf { it.first }
+        val maxX = points.maxOf { it.first }
+        val minY = points.minOf { it.second }
+        val maxY = points.maxOf { it.second }
+        val dx = maxOf(maxX - minX, 0.00001)
+        val dy = maxOf(maxY - minY, 0.00001)
+        val zoomX = kotlin.math.log2(viewportWidth * 0.62 / (TILE_SIZE * dx))
+        val zoomY = kotlin.math.log2(viewportHeight * 0.55 / (TILE_SIZE * dy))
+        val zoom = minOf(zoomX, zoomY).toFloat().coerceIn(MIN_MAP_ZOOM.toFloat(), 16f)
+        return Triple((minX + maxX) / 2, (minY + maxY) / 2, zoom)
+    }
+
+    fun animateCamera(target: Triple<Double, Double, Float>, durationMs: Int = 650) {
+        val startX = centerX ?: target.first
+        val startY = centerY ?: target.second
+        val startZoom = mapZoom
+        // Shortest wrap-around path for longitude.
+        var deltaX = target.first - startX
+        if (deltaX > 0.5) deltaX -= 1.0
+        if (deltaX < -0.5) deltaX += 1.0
+        cameraJob?.cancel()
+        cameraJob = scope.launch {
+            animate(0f, 1f, animationSpec = tween(durationMs, easing = FastOutSlowInEasing)) { fraction, _ ->
+                centerX = wrapNormalized(startX + deltaX * fraction)
+                centerY = (startY + (target.second - startY) * fraction).coerceIn(0.0, 1.0)
+                mapZoom = startZoom + (target.third - startZoom) * fraction
+            }
+        }
+    }
+
+    val fallbackNormalized = located.firstOrNull()?.let { normalizedOf(it) }
+        ?: normalizedMapPoint(31.2304, 121.4737)
     val activeCenterX = centerX ?: fallbackNormalized.first
     val activeCenterY = centerY ?: fallbackNormalized.second
     val tileZoom = mapZoom.roundToInt().coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
@@ -1178,24 +1484,13 @@ private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Mod
     val centerTileX = floor(activeCenterX * tileWorldSize / TILE_SIZE).toInt()
     val centerTileY = floor(activeCenterY * tileWorldSize / TILE_SIZE).toInt()
 
-    LaunchedEffect(location.current?.deviceId, location.current?.eventId) {
-        location.current?.let {
-            val deviceChanged = displayedDeviceId != it.deviceId
-            if (deviceChanged) followingLocation = true
-            if (followingLocation || centerX == null || centerY == null) {
-                val point = normalizedMapPoint(it.latitude, it.longitude)
-                centerX = point.first
-                centerY = point.second
-            }
-            displayedDeviceId = it.deviceId
-        }
-    }
     BoxWithConstraints(
         // Tiles are loaded one ring beyond the viewport and drawn at offsets
-        // outside this box; without clipping they paint over the header
-        // (title, route toggle, accuracy) above the map.
+        // outside this box; without clipping they paint over the header.
         modifier.clipToBounds().pointerInput(Unit) {
             detectTransformGestures { centroid, gesturePan, gestureZoom, _ ->
+                cameraJob?.cancel()
+                onUserPan()
                 val oldZoom = mapZoom
                 val nextZoom = (oldZoom + (kotlin.math.ln(gestureZoom.toDouble()) / kotlin.math.ln(2.0)).toFloat())
                     .coerceIn(MIN_MAP_ZOOM.toFloat(), MAX_MAP_ZOOM.toFloat())
@@ -1210,21 +1505,32 @@ private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Mod
                 centerX = wrapNormalized(focalX - (centroid.x + gesturePan.x - screenCenterX) / nextWorld)
                 centerY = (focalY - (centroid.y + gesturePan.y - screenCenterY) / nextWorld).coerceIn(0.0, 1.0)
                 mapZoom = nextZoom
-                followingLocation = false
             }
         }
     ) {
-        // Load enough tiles to cover the actual viewport (plus one ring), instead of
-        // a fixed 5x5 grid that left blank bands on tall screens.
+        val viewportWidth = constraints.maxWidth
+        val viewportHeight = constraints.maxHeight
+        // React to selection/follow changes and to position updates while
+        // following or framing both people.
+        val locatedKey = located.joinToString("|") { "${it.id}:${it.current?.eventId}:${it.current?.receivedAt}" }
+        LaunchedEffect(selectedId, following, locatedKey, viewportWidth, viewportHeight) {
+            val target = cameraTarget(viewportWidth, viewportHeight) ?: return@LaunchedEffect
+            if (centerX == null || centerY == null) {
+                centerX = target.first
+                centerY = target.second
+                mapZoom = target.third
+            } else {
+                animateCamera(target, durationMs = if (selected != null && following) 550 else 650)
+            }
+        }
         val tileDisplayScale = 2.0.pow((mapZoom - tileZoom).toDouble())
-        val radiusX = (kotlin.math.ceil(constraints.maxWidth / 2.0 / (TILE_SIZE * tileDisplayScale)).toInt() + 1).coerceIn(2, 6)
-        val radiusY = (kotlin.math.ceil(constraints.maxHeight / 2.0 / (TILE_SIZE * tileDisplayScale)).toInt() + 1).coerceIn(2, 8)
+        val radiusX = (kotlin.math.ceil(viewportWidth / 2.0 / (TILE_SIZE * tileDisplayScale)).toInt() + 1).coerceIn(2, 6)
+        val radiusY = (kotlin.math.ceil(viewportHeight / 2.0 / (TILE_SIZE * tileDisplayScale)).toInt() + 1).coerceIn(2, 8)
         LaunchedEffect(tileZoom, centerTileX, centerTileY, radiusX, radiusY) {
             isLoading = true
             loadNativeMapData(tileZoom, centerTileX, centerTileY, radiusX, radiusY) { partial ->
                 val previous = mapData
                 mapData = if (previous != null && previous.zoom == partial.zoom) {
-                    // Keep already-visible tiles while panning; drop ones far away.
                     val kept = previous.tiles.filterKeys { (x, y) ->
                         kotlin.math.abs(x - centerTileX) <= radiusX + 2 &&
                             kotlin.math.abs(y - centerTileY) <= radiusY + 2
@@ -1240,8 +1546,8 @@ private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Mod
             val data = mapData ?: return@Canvas
             val center = Offset(size.width / 2f, size.height / 2f)
             val dataWorldSize = TILE_SIZE.toDouble() * 2.0.pow(data.zoom.toDouble())
-            val currentWorldX = (centerX ?: fallbackNormalized.first) * dataWorldSize
-            val currentWorldY = (centerY ?: fallbackNormalized.second) * dataWorldSize
+            val currentWorldX = activeCenterX * dataWorldSize
+            val currentWorldY = activeCenterY * dataWorldSize
             val displayScale = 2.0.pow((mapZoom - data.zoom).toDouble()).toFloat()
             data.tiles.forEach { (key, image) ->
                 val topLeft = Offset(
@@ -1259,39 +1565,66 @@ private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Mod
                 center.x + ((point.first - currentWorldX) * displayScale).toFloat(),
                 center.y + ((point.second - currentWorldY) * displayScale).toFloat()
             )
-            val routeWorld = if (showRoute) location.points.sortedBy { it.recordedAt }.takeLast(200).map {
-                mapWorldPoint(it.latitude, it.longitude, data.zoom)
-            } else emptyList()
-            if (routeWorld.size > 1) {
+            if (selected != null && showRoute && selected.points.size > 1) {
+                val routeWorld = selected.points.sortedBy { it.recordedAt }.takeLast(200).map {
+                    mapWorldPoint(it.latitude, it.longitude, data.zoom)
+                }
                 val route = Path()
                 routeWorld.forEachIndexed { index, point ->
                     val offset = screenPoint(point)
                     if (index == 0) route.moveTo(offset.x, offset.y) else route.lineTo(offset.x, offset.y)
                 }
                 drawPath(route, Color.White.copy(alpha = 0.94f), style = Stroke(width = 9f))
-                drawPath(route, routeColor, style = Stroke(width = 5f))
+                drawPath(route, selected.color, style = Stroke(width = 5f))
             }
-            location.current?.let { current ->
+            // Accuracy circle only for the selected device to avoid overlap.
+            selected?.current?.let { current ->
                 val marker = screenPoint(mapWorldPoint(current.latitude, current.longitude, data.zoom))
                 val metersPerPixel = kotlin.math.cos(current.latitude * PI / 180.0) * 2.0 * PI * 6_378_137.0 /
                     (TILE_SIZE * 2.0.pow(mapZoom.toDouble()))
                 val accuracyRadius = (current.accuracy / metersPerPixel).toFloat().coerceIn(18f, 110f)
-                drawCircle(routeColor.copy(alpha = 0.14f), radius = accuracyRadius, center = marker)
-                drawCircle(Color.White, radius = 20f, center = marker)
-                drawCircle(routeColor, radius = 15f, center = marker)
-                drawCircle(Color.White, radius = 4f, center = marker)
+                drawCircle(selected.color.copy(alpha = 0.14f), radius = accuracyRadius, center = marker)
             }
         }
-        if (location.current != null) {
-            Row(
-                Modifier.align(Alignment.TopStart).padding(12.dp).clip(RoundedCornerShape(14.dp))
-                    .background(Color.White.copy(alpha = 0.94f)).padding(horizontal = 11.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Outlined.LocationOn, null, tint = Color(0xFFD95B53), modifier = Modifier.size(18.dp))
-                Column(Modifier.padding(start = 7.dp)) {
-                    Text("实时定位", color = Color(0xFF172B2B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Text("精度约 ${location.current.accuracy.toInt()} 米", color = Color(0xFF647472), fontSize = 10.sp)
+        // Device markers as tappable avatar pins.
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        located.forEach { device ->
+            val point = normalizedOf(device)
+            val worldSize = TILE_SIZE.toDouble() * 2.0.pow(mapZoom.toDouble())
+            var deltaX = point.first - activeCenterX
+            if (deltaX > 0.5) deltaX -= 1.0
+            if (deltaX < -0.5) deltaX += 1.0
+            val offsetX = viewportWidth / 2.0 + deltaX * worldSize
+            val offsetY = viewportHeight / 2.0 + (point.second - activeCenterY) * worldSize
+            val markerSize = 44.dp
+            val markerPx = with(density) { markerSize.toPx() }
+            if (offsetX in -markerPx..(viewportWidth + markerPx) && offsetY in -markerPx..(viewportHeight + markerPx)) {
+                Box(
+                    Modifier
+                        .offset {
+                            IntOffset(
+                                (offsetX - markerPx / 2).toInt(),
+                                (offsetY - markerPx / 2).toInt()
+                            )
+                        }
+                        .size(markerSize)
+                        .clip(CircleShape)
+                        .background(device.color)
+                        .clickable { onDeviceTap(device) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier.size(38.dp).clip(CircleShape)
+                            .background(if (selectedId == device.id) Color.White else device.color),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            device.name.take(1).ifBlank { if (device.isSelf) "我" else "TA" },
+                            color = if (selectedId == device.id) device.color else Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.sp
+                        )
+                    }
                 }
             }
         }
@@ -1299,21 +1632,24 @@ private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Mod
             Modifier.align(Alignment.TopEnd).padding(12.dp).clip(RoundedCornerShape(14.dp))
                 .background(Color.White.copy(alpha = 0.94f))
         ) {
-            IconButton(onClick = { mapZoom = (mapZoom + 1f).coerceAtMost(MAX_MAP_ZOOM.toFloat()) }, enabled = mapZoom < MAX_MAP_ZOOM) {
+            IconButton(onClick = {
+                cameraJob?.cancel()
+                mapZoom = (mapZoom + 1f).coerceAtMost(MAX_MAP_ZOOM.toFloat())
+            }, enabled = mapZoom < MAX_MAP_ZOOM) {
                 Icon(Icons.Outlined.Add, contentDescription = "放大地图", tint = Color(0xFF243B3B))
             }
             HorizontalDivider(modifier = Modifier.width(48.dp), color = Color(0xFFE0E7E6))
-            IconButton(onClick = { mapZoom = (mapZoom - 1f).coerceAtLeast(MIN_MAP_ZOOM.toFloat()) }, enabled = mapZoom > MIN_MAP_ZOOM) {
+            IconButton(onClick = {
+                cameraJob?.cancel()
+                mapZoom = (mapZoom - 1f).coerceAtLeast(MIN_MAP_ZOOM.toFloat())
+            }, enabled = mapZoom > MIN_MAP_ZOOM) {
                 Icon(Icons.Outlined.Remove, contentDescription = "缩小地图", tint = Color(0xFF243B3B))
             }
-            HorizontalDivider(modifier = Modifier.width(48.dp), color = Color(0xFFE0E7E6))
-            IconButton(onClick = {
-                val point = location.current?.let { normalizedMapPoint(it.latitude, it.longitude) } ?: fallbackNormalized
-                centerX = point.first
-                centerY = point.second
-                followingLocation = true
-            }) {
-                Icon(Icons.Outlined.MyLocation, contentDescription = "回到定位中心", tint = Color(0xFF2E8B72))
+            if (selected != null && !following) {
+                HorizontalDivider(modifier = Modifier.width(48.dp), color = Color(0xFFE0E7E6))
+                IconButton(onClick = { onDeviceTap(selected) }) {
+                    Icon(Icons.Outlined.MyLocation, contentDescription = "回到定位中心", tint = Color(0xFF2E8B72))
+                }
             }
         }
         Text(
@@ -1321,24 +1657,24 @@ private fun PartnerMap(location: LocationFeed, showRoute: Boolean, modifier: Mod
             color = Color(0xFF243B3B),
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).clip(RoundedCornerShape(10.dp))
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 118.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(Color.White.copy(alpha = 0.92f)).padding(horizontal = 9.dp, vertical = 6.dp)
         )
         if (mapData == null && isLoading) {
             Text("正在加载地图…", color = Color(0xFF4D6062), fontSize = 13.sp, modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.92f)).padding(horizontal = 13.dp, vertical = 9.dp))
-        } else if (mapData?.tiles?.isEmpty() == true) {
-            Text("地图加载失败，请点击右上角刷新", color = Color(0xFF4D6062), fontSize = 13.sp, modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.94f)).padding(horizontal = 13.dp, vertical = 9.dp))
-        } else if (location.current == null) {
-            Text("等待对方开启位置共享", color = Color(0xFF4D6062), fontSize = 13.sp, modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.92f)).padding(horizontal = 13.dp, vertical = 9.dp))
+        } else if (located.isEmpty()) {
+            Text("等待位置共享", color = Color(0xFF4D6062), fontSize = 13.sp, modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.92f)).padding(horizontal = 13.dp, vertical = 9.dp))
         }
-        if (showRoute && location.points.size > 1) {
+        if (selected != null && showRoute && selected.points.size > 1) {
             Row(
-                Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(12.dp))
+                Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 118.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF172B2B).copy(alpha = 0.88f)).padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFFF9B8D)))
-                Text("路线回放 · ${location.points.size} 个点", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
+                Text("路线回放 · ${selected.points.size} 个点", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
             }
         }
     }

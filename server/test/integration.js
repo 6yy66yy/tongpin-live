@@ -212,6 +212,13 @@ async function run() {
     assert.strictEqual(locationFeed.status, 200);
     assert.strictEqual(locationFeed.body.points.length, 1);
     assert.strictEqual(locationFeed.body.current.longitude, 121.4737);
+    const ownLocationFeed = await request(port, "GET", "/tongpin/api/v1/location?scope=self&limit=10", undefined, joining);
+    assert.strictEqual(ownLocationFeed.status, 200);
+    assert.strictEqual(ownLocationFeed.body.partner, null);
+    assert.strictEqual(ownLocationFeed.body.points.length, 1);
+    assert.strictEqual(ownLocationFeed.body.current.latitude, 31.2304);
+    const ownerOwnLocationFeed = await request(port, "GET", "/tongpin/api/v1/location?scope=self&limit=10", undefined, owner);
+    assert.strictEqual(ownerOwnLocationFeed.body.points.length, 0);
     const locationAwareFeed = await request(port, "GET", "/tongpin/api/v1/feed?limit=10", undefined, owner);
     assert.strictEqual(locationAwareFeed.body.devices[0].isLocationSource, true);
 

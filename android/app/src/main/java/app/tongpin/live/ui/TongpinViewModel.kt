@@ -50,6 +50,7 @@ data class TongpinUiState(
     val ownEvents: List<StatusEvent> = emptyList(),
     val historyScope: HistoryScope = HistoryScope.PARTNER,
     val location: LocationFeed = LocationFeed(),
+    val ownLocation: LocationFeed = LocationFeed(),
     val inviteCode: String? = null,
     val inviteExpiresAt: Long = 0L,
     val inviteKind: String? = null,
@@ -153,7 +154,7 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun refreshNow() = refreshMutex.withLock {
         if (!Prefs.hasCredentials()) {
-            update { it.copy(pairing = PairingState(), feed = FeedState(), ownEvents = emptyList(), location = LocationFeed(), isBusy = false) }
+            update { it.copy(pairing = PairingState(), feed = FeedState(), ownEvents = emptyList(), location = LocationFeed(), ownLocation = LocationFeed(), isBusy = false) }
             return@withLock
         }
         val now = SystemClock.elapsedRealtime()
@@ -161,15 +162,26 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
         lastRefreshAt = now
         runCatching {
             val pairing = ApiClient.getPairing()
-            val (feed, location, ownEvents) = if (pairing.state == "paired") {
+            val feed: FeedState
+            val location: LocationFeed
+            val ownEvents: List<StatusEvent>
+            val ownLocation: LocationFeed
+            if (pairing.state == "paired") {
                 coroutineScope {
                     val feedDeferred = async { ApiClient.getFeed() }
                     val locationDeferred = async { ApiClient.getLocation() }
                     val ownEventsDeferred = async { runCatching { ApiClient.getOwnEvents() }.getOrDefault(emptyList()) }
-                    Triple(feedDeferred.await(), locationDeferred.await(), ownEventsDeferred.await())
+                    val ownLocationDeferred = async { runCatching { ApiClient.getOwnLocation() }.getOrDefault(LocationFeed()) }
+                    feed = feedDeferred.await()
+                    location = locationDeferred.await()
+                    ownEvents = ownEventsDeferred.await()
+                    ownLocation = ownLocationDeferred.await()
                 }
             } else {
-                Triple(_state.value.feed, _state.value.location, _state.value.ownEvents)
+                feed = _state.value.feed
+                location = _state.value.location
+                ownEvents = _state.value.ownEvents
+                ownLocation = _state.value.ownLocation
             }
             val keepDeviceInvite = Prefs.invitationKind == "device"
             val previousState = _state.value.pairing.state
@@ -202,6 +214,7 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
                     feed = feed,
                     ownEvents = ownEvents,
                     location = location,
+                    ownLocation = ownLocation,
                     connectionState = Prefs.connectionState,
                     inviteCode = when {
                         pairing.state == "paired" && !keepDeviceInvite -> null
@@ -317,6 +330,7 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
                 ownEvents = emptyList(),
                 historyScope = HistoryScope.PARTNER,
                 location = LocationFeed(),
+                ownLocation = LocationFeed(),
                 locationSharingEnabled = false,
                 inviteCode = null,
                 inviteExpiresAt = 0L,
@@ -516,7 +530,7 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
                     Prefs.clearCredentials()
                     LocationSharingService.stop(getApplication())
                     stopPolling()
-                    update { it.copy(pairing = PairingState(), feed = FeedState(), ownEvents = emptyList(), historyScope = HistoryScope.PARTNER, location = LocationFeed(), locationSharingEnabled = false, inviteCode = null, inviteExpiresAt = 0L, inviteKind = null, inviteExpired = false, isBusy = false) }
+                    update { it.copy(pairing = PairingState(), feed = FeedState(), ownEvents = emptyList(), historyScope = HistoryScope.PARTNER, location = LocationFeed(), ownLocation = LocationFeed(), locationSharingEnabled = false, inviteCode = null, inviteExpiresAt = 0L, inviteKind = null, inviteExpired = false, isBusy = false) }
                 }
                 .onFailure { error -> update { it.copy(isBusy = false, error = friendlyError(error)) } }
         }

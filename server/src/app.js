@@ -545,9 +545,10 @@ function createTongpinServer(options = {}) {
     if (req.method === "GET" && route === `${basePath}/api/v1/location`) {
       const requested = Number(requestUrl.searchParams.get("limit") || 200);
       const limit = Math.max(1, Math.min(1000, Number.isFinite(requested) ? Math.trunc(requested) : 200));
-      const feed = db.getPartnerLocationFeed(device.id, limit);
+      const scope = requestUrl.searchParams.get("scope") === "self" ? "self" : "partner";
+      const feed = scope === "self" ? db.getOwnLocationFeed(device.id, limit) : db.getPartnerLocationFeed(device.id, limit);
       return json(res, 200, {
-        partner: feed.partner,
+        partner: feed.partner || null,
         current: toPublicLocation(feed.current),
         points: feed.points.map(toPublicLocation)
       });

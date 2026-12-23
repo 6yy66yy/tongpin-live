@@ -177,6 +177,8 @@ object ApiClient {
 
     suspend fun getLocation(): LocationFeed = parseLocationFeed(call("/api/v1/location?limit=200", "GET"))
 
+    suspend fun getOwnLocation(): LocationFeed = parseLocationFeed(call("/api/v1/location?scope=self&limit=200", "GET"))
+
     /**
      * Fetches a map tile directly from AMap's tile hosts (rotated for parallelism),
      * falling back to the self-hosted server proxy only if the direct request fails.

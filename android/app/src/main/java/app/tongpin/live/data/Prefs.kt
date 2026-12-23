@@ -98,6 +98,14 @@ object Prefs {
         get() = preferences.getInt("steps_today_cached", -1)
         set(value) = preferences.edit().putInt("steps_today_cached", value).apply()
 
+    var healthDialogNeverShow: Boolean
+        get() = preferences.getBoolean("health_dialog_never_show", false)
+        set(value) = preferences.edit().putBoolean("health_dialog_never_show", value).apply()
+
+    var healthDialogSnoozedUntil: Long
+        get() = preferences.getLong("health_dialog_snoozed_until", 0L)
+        set(value) = preferences.edit().putLong("health_dialog_snoozed_until", value).apply()
+
     fun hasCredentials(): Boolean = !deviceId.isNullOrBlank() && !deviceToken.isNullOrBlank()
 
     fun clearCredentials() {

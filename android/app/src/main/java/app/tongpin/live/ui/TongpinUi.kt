@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryFull
 import androidx.compose.material.icons.outlined.Check
@@ -493,8 +494,183 @@ private fun PendingScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
     }
 }
 
+private data class HealthIssue(
+    val key: String,
+    val title: String,
+    val description: String,
+    val actionLabel: String
+)
+
+/**
+ * On-open health check: permissions, battery optimization and whether the
+ * background connection died. Shows a dialog with per-issue fix actions,
+ * snooze for a day, or never show again.
+ */
+@Composable
+private fun HealthCheckDialog(state: TongpinUiState) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var issues by remember { mutableStateOf<List<HealthIssue>>(emptyList()) }
+    var dismissedThisSession by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { /* re-checked on resume */ }
+
+    fun computeIssues(): List<HealthIssue> {
+        if (Prefs.healthDialogNeverShow) return emptyList()
+        if (System.currentTimeMillis() < Prefs.healthDialogSnoozedUntil) return emptyList()
+        val list = mutableListOf<HealthIssue>()
+        if (!AppCatalog.isAccessibilityEnabled(context)) {
+            list += HealthIssue(
+                "accessibility", "前台 App 读取未开启",
+                "对方看不到你正在使用的 App", "去开启"
+            )
+        }
+        if (!isBatteryOptimizationIgnored(context)) {
+            list += HealthIssue(
+                "battery", "后台运行受电池优化限制",
+                "系统可能杀掉后台，导致状态和位置中断", "去允许"
+            )
+        }
+        val locationGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (state.locationSharingEnabled && !locationGranted) {
+            list += HealthIssue(
+                "location", "位置权限已被收回",
+                "位置共享已开启但没有定位权限", "去授权"
+            )
+        }
+        val activityGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACTIVITY_RECOGNITION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!activityGranted) {
+            list += HealthIssue(
+                "activity", "身体活动权限未开启",
+                "开启后可共享今日步数，并优化定位耗电", "去授权"
+            )
+        }
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            list += HealthIssue(
+                "notification", "通知权限未开启",
+                "后台服务通知无法显示，可能被系统限制", "去授权"
+            )
+        }
+        if (Prefs.sharingEnabled && state.connectionState == "disconnected") {
+            list += HealthIssue(
+                "connection", "后台连接已断开",
+                "可能刚被系统杀掉，点恢复可重新连接", "恢复连接"
+            )
+        }
+        return list
+    }
+
+    LaunchedEffect(Unit) {
+        delay(800)
+        issues = computeIssues()
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !dismissedThisSession) {
+                issues = computeIssues()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (issues.isEmpty() || dismissedThisSession) return
+
+    fun fix(issue: HealthIssue) {
+        when (issue.key) {
+            "accessibility" -> runCatching {
+                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            "battery" -> openBatterySettings(context)
+            "location" -> permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACTIVITY_RECOGNITION
+                )
+            )
+            "activity" -> permissionLauncher.launch(arrayOf(Manifest.permission.ACTIVITY_RECOGNITION))
+            "notification" -> if (Build.VERSION.SDK_INT >= 33) {
+                permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            }
+            "connection" -> {
+                app.tongpin.live.service.RealtimeService.start(context)
+                if (Prefs.locationSharingEnabled) {
+                    app.tongpin.live.service.LocationSharingService.start(context)
+                }
+                issues = issues.filter { it.key != "connection" }
+            }
+        }
+    }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = { dismissedThisSession = true }) {
+        Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "共享健康检查",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { dismissedThisSession = true }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Outlined.Close, contentDescription = "关闭")
+                    }
+                }
+                Text(
+                    "有 ${issues.size} 项可能影响共享，处理后对方看到的状态更及时。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                Spacer(Modifier.height(12.dp))
+                issues.forEach { issue ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(issue.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(
+                                issue.description,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        TextButton(onClick = { fix(issue) }) { Text(issue.actionLabel) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = {
+                        Prefs.healthDialogSnoozedUntil = System.currentTimeMillis() + 24 * 60 * 60_000L
+                        dismissedThisSession = true
+                    }) { Text("暂时不用") }
+                    TextButton(onClick = {
+                        Prefs.healthDialogNeverShow = true
+                        dismissedThisSession = true
+                    }) { Text("以后都不展示") }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MainScaffold(state: TongpinUiState, viewModel: TongpinViewModel) {
+    HealthCheckDialog(state)
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.error) {
         state.error?.takeIf { it.isNotBlank() }?.let {

@@ -65,10 +65,12 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "file=$NAME.apk" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      # archive: false uploads the APK as-is (no zip wrapper to unpack);
+      # the artifact takes the APK file name.
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.apk.outputs.name }}
           path: ${{ steps.apk.outputs.file }}
+          archive: false
           if-no-files-found: error
 
       - name: Publish GitHub Release

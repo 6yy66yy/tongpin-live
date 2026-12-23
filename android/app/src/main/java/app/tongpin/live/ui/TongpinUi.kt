@@ -1116,7 +1116,8 @@ private fun SelfPresenceHero(
                             when {
                                 !sharing -> "共享已暂停"
                                 status == null -> "等待状态上报"
-                                else -> "当前正在使用"
+                                status.appName != null -> "当前正在使用"
+                                else -> "当前状态"
                             },
                             color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp
                         )
@@ -1124,7 +1125,7 @@ private fun SelfPresenceHero(
                             when {
                                 !sharing -> "对方看不到你的状态"
                                 status == null -> "开启共享后即可看到"
-                                else -> status.appName ?: statusLabel(status).removePrefix("打开了 ")
+                                else -> status.appName ?: friendlyStatusText(status)
                             },
                             color = Color.White.copy(alpha = if (sharing) 1f else 0.55f),
                             fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
@@ -1201,12 +1202,13 @@ private fun PresenceHero(
                         Text(
                             when {
                                 status == null -> "等待实时状态"
-                                partnerOnline -> "当前正在使用"
-                                else -> "最后状态 · 对方已离线"
+                                !partnerOnline -> "最后状态 · 对方已离线"
+                                appName != null -> "当前正在使用"
+                                else -> "当前状态"
                             },
                             color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp
                         )
-                        Text(if (status == null) "打开共享后即可看到" else appName ?: label.removePrefix("打开了 "), color = Color.White.copy(alpha = if (partnerOnline) 1f else 0.55f), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+                        Text(if (status == null) "打开共享后即可看到" else appName ?: friendlyStatusText(status), color = Color.White.copy(alpha = if (partnerOnline) 1f else 0.55f), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                         Text(
                             when {
                                 status == null -> "等待对方设备上线"
@@ -1267,7 +1269,13 @@ private fun DeviceStatusPanel(devices: List<PartnerDeviceStatus>) {
 @Composable
 private fun DeviceStatusCard(device: PartnerDeviceStatus) {
     val online = isRecentlyOnline(device.lastSeenAt)
-    val appName = device.currentAppName ?: if (device.currentStatusKind == "screen_locked") "手机已锁屏" else "暂无 App 状态"
+    val appName = device.currentAppName ?: when (device.currentStatusKind) {
+        "screen_locked" -> "手机已锁屏"
+        "screen_on" -> "手机刚刚亮屏"
+        "sharing_paused" -> "暂时暂停共享"
+        "private_app" -> "私密 App"
+        else -> "当前什么也没做"
+    }
     val battery = device.batteryPercent
     val batteryProgress = (battery ?: 0).coerceIn(0, 100) / 100f
     val batteryColor = when {
@@ -1596,33 +1604,32 @@ private fun PartnerMap(
             if (deltaX < -0.5) deltaX += 1.0
             val offsetX = viewportWidth / 2.0 + deltaX * worldSize
             val offsetY = viewportHeight / 2.0 + (point.second - activeCenterY) * worldSize
-            val markerSize = 44.dp
-            val markerPx = with(density) { markerSize.toPx() }
-            if (offsetX in -markerPx..(viewportWidth + markerPx) && offsetY in -markerPx..(viewportHeight + markerPx)) {
+            // Small color dot marker; a larger invisible hit area keeps it tappable.
+            val hitSize = 40.dp
+            val hitPx = with(density) { hitSize.toPx() }
+            if (offsetX in -hitPx..(viewportWidth + hitPx) && offsetY in -hitPx..(viewportHeight + hitPx)) {
                 Box(
                     Modifier
                         .offset {
                             IntOffset(
-                                (offsetX - markerPx / 2).toInt(),
-                                (offsetY - markerPx / 2).toInt()
+                                (offsetX - hitPx / 2).toInt(),
+                                (offsetY - hitPx / 2).toInt()
                             )
                         }
-                        .size(markerSize)
-                        .clip(CircleShape)
-                        .background(device.color)
+                        .size(hitSize)
                         .clickable { onDeviceTap(device) },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
-                        Modifier.size(38.dp).clip(CircleShape)
-                            .background(if (selectedId == device.id) Color.White else device.color),
+                        Modifier.size(if (selectedId == device.id) 18.dp else 14.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            device.name.take(1).ifBlank { if (device.isSelf) "我" else "TA" },
-                            color = if (selectedId == device.id) device.color else Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp
+                        Box(
+                            Modifier.size(if (selectedId == device.id) 13.dp else 10.dp)
+                                .clip(CircleShape)
+                                .background(device.color)
                         )
                     }
                 }
@@ -2326,6 +2333,16 @@ private fun EmptyState(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun ErrorText(error: String?) {
     if (!error.isNullOrBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 14.dp))
+}
+
+/** Friendly text when there is no app name to show. */
+private fun friendlyStatusText(event: StatusEvent?): String = when (event?.kind) {
+    "screen_locked" -> "手机已锁屏"
+    "screen_on" -> "手机刚刚亮屏"
+    "sharing_paused" -> "暂时暂停共享"
+    "private_app" -> "私密 App"
+    "foreground_app" -> "一个应用"
+    else -> "当前什么也没做"
 }
 
 private fun statusLabel(event: StatusEvent?): String = when (event?.kind) {

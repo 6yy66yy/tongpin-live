@@ -224,9 +224,9 @@ object ApiClient {
         }
         return PairingState(
             state = json.optString("state", "unpaired"),
-            role = json.optString("role").ifBlank { null },
-            invitationKind = json.optString("invitationKind").ifBlank { null },
-            invitationId = json.optString("invitationId").ifBlank { null },
+            role = json.optStringOrNull("role"),
+            invitationKind = json.optStringOrNull("invitationKind"),
+            invitationId = json.optStringOrNull("invitationId"),
             expiresAt = if (json.has("expiresAt")) json.optLong("expiresAt") else null,
             joiningDevice = joining,
             ownerDevice = owner,
@@ -269,10 +269,13 @@ object ApiClient {
         )
     }
 
+    private fun JSONObject.optStringOrNull(key: String): String? =
+        optString(key).takeIf { it.isNotBlank() && it != "null" }
+
     fun parseLocation(json: JSONObject): LocationPoint = LocationPoint(
-        eventId = json.optString("eventId").ifBlank { null },
-        deviceId = json.optString("deviceId").ifBlank { null },
-        deviceName = json.optString("deviceName").ifBlank { null },
+        eventId = json.optStringOrNull("eventId"),
+        deviceId = json.optStringOrNull("deviceId"),
+        deviceName = json.optStringOrNull("deviceName"),
         latitude = json.optDouble("latitude"),
         longitude = json.optDouble("longitude"),
         accuracy = json.optDouble("accuracy"),
@@ -281,12 +284,12 @@ object ApiClient {
     )
 
     fun parseStatus(json: JSONObject): StatusEvent = StatusEvent(
-        eventId = json.optString("eventId").ifBlank { null },
-        deviceId = json.optString("deviceId").ifBlank { null },
-        deviceName = json.optString("deviceName").ifBlank { null },
+        eventId = json.optStringOrNull("eventId"),
+        deviceId = json.optStringOrNull("deviceId"),
+        deviceName = json.optStringOrNull("deviceName"),
         kind = json.optString("kind", "screen_on"),
-        packageName = json.optString("packageName").ifBlank { null },
-        appName = json.optString("appName").ifBlank { null },
+        packageName = json.optStringOrNull("packageName"),
+        appName = json.optStringOrNull("appName"),
         startedAt = json.optLong("startedAt"),
         receivedAt = json.optLong("receivedAt"),
         screenState = json.optString("screenState", "unknown"),
@@ -300,8 +303,8 @@ object ApiClient {
         lastSeenAt = json.optLong("lastSeenAt"),
         batteryPercent = if (json.has("batteryPercent") && !json.isNull("batteryPercent")) json.optInt("batteryPercent") else null,
         isCharging = if (json.has("isCharging") && !json.isNull("isCharging")) json.optBoolean("isCharging") else null,
-        currentAppName = json.optString("currentAppName").ifBlank { null },
-        currentStatusKind = json.optString("currentStatusKind").ifBlank { null },
+        currentAppName = json.optStringOrNull("currentAppName"),
+        currentStatusKind = json.optStringOrNull("currentStatusKind"),
         screenState = json.optString("screenState", "unknown"),
         statusReceivedAt = json.optLong("statusReceivedAt"),
         batteryUpdatedAt = json.optLong("batteryUpdatedAt"),

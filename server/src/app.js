@@ -516,6 +516,15 @@ function createTongpinServer(options = {}) {
       return json(res, 200, { state: result.approved ? "paired" : "rejected" });
     }
 
+    if (req.method === "POST" && route === `${basePath}/api/v1/pairing/cancel`) {
+      await readJson(req);
+      const result = db.cancelInvite(device.id, now);
+      for (const affectedDeviceId of result.affectedDeviceIds) {
+        if (affectedDeviceId !== device.id) sendToDevice(affectedDeviceId, { type: "pair_cancelled" });
+      }
+      return json(res, 200, { state: "cancelled", cancelled: result.cancelled });
+    }
+
     if (req.method === "GET" && route === `${basePath}/api/v1/pairing`) {
       return json(res, 200, db.getPairingState(device.id, now));
     }

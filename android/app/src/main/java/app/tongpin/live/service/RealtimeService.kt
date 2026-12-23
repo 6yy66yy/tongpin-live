@@ -284,7 +284,7 @@ class RealtimeService : Service() {
                 broadcastUpdate(UPDATE_LOCATION)
             }
             "location_requested" -> LocationSharingService.requestImmediate(this)
-            "pair_request", "paired", "pair_rejected", "unpaired" -> {
+            "pair_request", "paired", "pair_rejected", "pair_cancelled", "unpaired" -> {
                 if (message.optString("type") == "unpaired") {
                     Prefs.locationSharingEnabled = false
                     partnerFeedSnapshot = null

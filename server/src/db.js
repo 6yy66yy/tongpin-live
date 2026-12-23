@@ -410,6 +410,28 @@ function createDatabase(databasePath) {
         partner: partner ? { id: partner.id, name: partner.name } : null
       };
     },
+    cancelInvite(deviceId, now) {
+      expireInvites(now);
+      const device = getDeviceInternal(deviceId);
+      if (!device) return { cancelled: 0, affectedDeviceIds: [] };
+      const affected = new Set();
+      let cancelled = 0;
+      for (const invite of Object.values(state.invitations)) {
+        if (!["waiting", "pending"].includes(invite.state)) continue;
+        const owner = getDeviceInternal(invite.owner_device_id);
+        const isOwnerSide = owner && owner.member_id === device.member_id;
+        const isJoiningSide = invite.joining_device_id === deviceId;
+        if (!isOwnerSide && !isJoiningSide) continue;
+        invite.state = "cancelled";
+        cancelled += 1;
+        if (owner) {
+          for (const memberDeviceId of memberDeviceIds(owner.member_id)) affected.add(memberDeviceId);
+        }
+        if (invite.joining_device_id) affected.add(invite.joining_device_id);
+      }
+      if (cancelled > 0) persist();
+      return { cancelled, affectedDeviceIds: [...affected] };
+    },
     getPairingState(deviceId, now) {
       expireInvites(now);
       const device = getDeviceInternal(deviceId);

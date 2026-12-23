@@ -163,7 +163,9 @@ import kotlin.math.sqrt
 fun TongpinRoot(state: TongpinUiState, viewModel: TongpinViewModel) {
     val pairing = state.pairing
     val hasCredentials = Prefs.hasCredentials()
-    if (!hasCredentials || pairing.state == "unpaired") {
+    if (state.inviteExpired && pairing.state != "paired") {
+        InviteScreen(state, viewModel)
+    } else if (!hasCredentials || pairing.state == "unpaired") {
         SetupScreen(state, viewModel)
     } else if (pairing.state == "waiting" || (pairing.state == "pending" && pairing.role == "owner")) {
         InviteScreen(state, viewModel)
@@ -229,12 +231,18 @@ private fun SetupScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
                     if (createMode) {
                         Button(
                             onClick = viewModel::createInvitation,
-                            enabled = !state.isBusy,
+                            enabled = !state.isBusy && !state.isCreatingInvitation,
                             modifier = Modifier.fillMaxWidth().height(50.dp)
                         ) {
-                            Icon(Icons.Outlined.Key, null)
-                            Spacer(Modifier.size(8.dp))
-                            Text("生成一次性配对码")
+                            if (state.isCreatingInvitation) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.size(8.dp))
+                                Text("正在生成…")
+                            } else {
+                                Icon(Icons.Outlined.Key, null)
+                                Spacer(Modifier.size(8.dp))
+                                Text("生成一次性配对码")
+                            }
                         }
                         Text("配对码 10 分钟内有效，输入后还需你确认。", modifier = Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     } else {
@@ -250,12 +258,18 @@ private fun SetupScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
                         Spacer(Modifier.height(10.dp))
                         Button(
                             onClick = { viewModel.joinInvitation(code) },
-                            enabled = !state.isBusy && code.length == 8,
+                            enabled = !state.isBusy && !state.isJoiningInvitation && code.length == 8,
                             modifier = Modifier.fillMaxWidth().height(50.dp)
                         ) {
-                            Icon(Icons.Outlined.Check, null)
-                            Spacer(Modifier.size(8.dp))
-                            Text("提交配对请求")
+                            if (state.isJoiningInvitation) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.size(8.dp))
+                                Text("正在提交…")
+                            } else {
+                                Icon(Icons.Outlined.Check, null)
+                                Spacer(Modifier.size(8.dp))
+                                Text("提交配对请求")
+                            }
                         }
                     }
                 }
@@ -305,8 +319,21 @@ private fun InviteScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
         now = System.currentTimeMillis()
     }
     val expiresIn = ((state.inviteExpiresAt - now) / 60_000L).coerceAtLeast(0L)
+    // Expired either because the server already told us so (inviteExpired) or because
+    // the local countdown reached zero while the final poll is still in flight.
+    val isExpired = state.inviteExpired || (state.inviteExpiresAt in 1..now)
+    val actionBusy = state.isCreatingInvitation || state.isCancellingInvitation
     Scaffold(
-        topBar = { TopAppBar(title = { Text("等待对方加入") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text(if (isExpired) "配对码已失效" else "等待对方加入") },
+                navigationIcon = {
+                    IconButton(onClick = viewModel::cancelInvitation, enabled = !actionBusy) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
+                    }
+                }
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
@@ -314,35 +341,83 @@ private fun InviteScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
             verticalArrangement = Arrangement.Top
         ) {
             Spacer(Modifier.height(24.dp))
-            Text("把这组数字告诉对方", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                if (isExpired) "这组配对码已经不能用了" else "把这组数字告诉对方",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
             Spacer(Modifier.height(10.dp))
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer), shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("一次性配对码", color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f), fontSize = 12.sp)
-                    Text(state.inviteCode ?: "--------", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 38.sp, letterSpacing = 8.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 7.dp))
-                    Text("约剩 $expiresIn 分钟", color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                    Text(
+                        state.inviteCode ?: "--------",
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = if (isExpired) 0.38f else 1f),
+                        fontSize = 38.sp,
+                        letterSpacing = 8.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(top = 7.dp)
+                    )
+                    Text(
+                        if (isExpired) "已过期，请重新生成" else "约剩 $expiresIn 分钟",
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
                 }
             }
             Spacer(Modifier.height(12.dp))
-            OutlinedButton(onClick = { state.inviteCode?.let { clipboard.setText(AnnotatedString(it)) } }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.ContentCopy, null)
-                Spacer(Modifier.size(8.dp))
-                Text("复制配对码")
+            if (isExpired) {
+                Button(
+                    onClick = viewModel::createInvitation,
+                    enabled = !actionBusy,
+                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                ) {
+                    if (state.isCreatingInvitation) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.size(8.dp))
+                        Text("正在生成…")
+                    } else {
+                        Icon(Icons.Outlined.Refresh, null)
+                        Spacer(Modifier.size(8.dp))
+                        Text("重新生成配对码")
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = viewModel::cancelInvitation, enabled = !actionBusy, modifier = Modifier.fillMaxWidth()) {
+                    Text("返回")
+                }
+            } else {
+                OutlinedButton(onClick = { state.inviteCode?.let { clipboard.setText(AnnotatedString(it)) } }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.ContentCopy, null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("复制配对码")
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = viewModel::cancelInvitation, enabled = !actionBusy, modifier = Modifier.fillMaxWidth()) {
+                    if (state.isCancellingInvitation) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.size(8.dp))
+                        Text("正在取消…")
+                    } else {
+                        Text("取消配对")
+                    }
+                }
             }
             val request = state.pairing.joiningDevice
-            if (state.pairing.state == "pending" && request != null) {
+            if (!isExpired && state.pairing.state == "pending" && request != null) {
                 Spacer(Modifier.height(28.dp))
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer), shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(18.dp)) {
                         Text("收到配对请求", fontWeight = FontWeight.SemiBold)
                         Text(request.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 4.dp))
                         Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(onClick = { viewModel.approveInvitation(state.pairing.invitationId ?: "", false) }, modifier = Modifier.weight(1f)) { Text("拒绝") }
-                            Button(onClick = { viewModel.approveInvitation(state.pairing.invitationId ?: "", true) }, modifier = Modifier.weight(1f)) { Text("确认配对") }
+                            OutlinedButton(onClick = { viewModel.approveInvitation(state.pairing.invitationId ?: "", false) }, enabled = !state.isBusy, modifier = Modifier.weight(1f)) { Text("拒绝") }
+                            Button(onClick = { viewModel.approveInvitation(state.pairing.invitationId ?: "", true) }, enabled = !state.isBusy, modifier = Modifier.weight(1f)) { Text("确认配对") }
                         }
                     }
                 }
-            } else {
+            } else if (!isExpired) {
                 Spacer(Modifier.height(18.dp))
                 Text("对方输入后，你会在这里看到设备名称。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -361,7 +436,19 @@ private fun InviteScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
 @Composable
 private fun PendingScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
     val ownerName = state.pairing.ownerDevice?.name ?: "对方"
-    Scaffold(topBar = { TopAppBar(title = { Text("等待确认") }) }, containerColor = MaterialTheme.colorScheme.background) { padding ->
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("等待确认") },
+                navigationIcon = {
+                    IconButton(onClick = viewModel::cancelInvitation, enabled = !state.isCancellingInvitation) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
+                    }
+                }
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             StatusMark(color = MaterialTheme.colorScheme.secondary)
             Spacer(Modifier.height(24.dp))
@@ -376,6 +463,16 @@ private fun PendingScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
                 Icon(Icons.Outlined.Refresh, null)
                 Spacer(Modifier.size(8.dp))
                 Text("刷新状态")
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = viewModel::cancelInvitation, enabled = !state.isCancellingInvitation) {
+                if (state.isCancellingInvitation) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.size(8.dp))
+                    Text("正在取消…")
+                } else {
+                    Text("取消请求")
+                }
             }
             ErrorText(state.error)
         }
@@ -1382,15 +1479,38 @@ private fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, m
                     }
                     if (state.pairing.canAddDevice) {
                         Spacer(Modifier.height(10.dp))
-                        if (state.inviteKind == "device" && !state.inviteCode.isNullOrBlank()) {
+                        val deviceInviteExpired = state.inviteKind == "device" &&
+                            !state.inviteCode.isNullOrBlank() &&
+                            state.inviteExpiresAt in 1..now
+                        if (state.inviteKind == "device" && !state.inviteCode.isNullOrBlank() && !deviceInviteExpired) {
                             Text("第二台设备输入这组配对码", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                             Text(state.inviteCode.orEmpty(), fontSize = 28.sp, letterSpacing = 5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                             Text("约剩 ${((state.inviteExpiresAt - now) / 60_000L).coerceAtLeast(0L)} 分钟", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                            OutlinedButton(
+                                onClick = viewModel::cancelInvitation,
+                                enabled = !state.isCancellingInvitation && !state.isCreatingInvitation,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                            ) {
+                                Text(if (state.isCancellingInvitation) "正在取消…" else "取消设备码")
+                            }
                         } else {
-                            OutlinedButton(onClick = viewModel::createDeviceInvitation, enabled = !state.isBusy, modifier = Modifier.fillMaxWidth()) {
-                                Icon(Icons.Outlined.Key, null)
-                                Spacer(Modifier.size(8.dp))
-                                Text("生成我的设备码")
+                            if (deviceInviteExpired) {
+                                Text("设备码已过期，请重新生成", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::createDeviceInvitation,
+                                enabled = !state.isBusy && !state.isCreatingInvitation && !state.isCancellingInvitation,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (state.isCreatingInvitation) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("正在生成…")
+                                } else {
+                                    Icon(Icons.Outlined.Key, null)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(if (deviceInviteExpired) "重新生成设备码" else "生成我的设备码")
+                                }
                             }
                         }
                     }

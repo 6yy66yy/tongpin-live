@@ -263,7 +263,33 @@ async function run() {
     const secondPairing = await request(port, "GET", "/tongpin/api/v1/pairing", undefined, ownerSecond);
     assert.strictEqual(secondPairing.body.state, "unpaired");
 
-    console.log("Integration test passed: pair, approve, relay, persist, unpair");
+    // Owner cancels a waiting invitation: the code must stop working immediately.
+    const cancelledInvitation = await request(port, "POST", "/tongpin/api/v1/pairing/invitations", {}, owner);
+    assert.strictEqual(cancelledInvitation.status, 201);
+    const cancel = await request(port, "POST", "/tongpin/api/v1/pairing/cancel", {}, owner);
+    assert.strictEqual(cancel.status, 200);
+    assert.strictEqual(cancel.body.cancelled, 1);
+    const ownerPairingAfterCancel = await request(port, "GET", "/tongpin/api/v1/pairing", undefined, owner);
+    assert.strictEqual(ownerPairingAfterCancel.body.state, "unpaired");
+    const joinCancelled = await request(port, "POST", "/tongpin/api/v1/pairing/join", { code: cancelledInvitation.body.code }, joining);
+    assert.strictEqual(joinCancelled.status, 404);
+    // Cancelling again is a no-op, not an error.
+    const cancelAgain = await request(port, "POST", "/tongpin/api/v1/pairing/cancel", {}, owner);
+    assert.strictEqual(cancelAgain.status, 200);
+    assert.strictEqual(cancelAgain.body.cancelled, 0);
+
+    // Joiner withdraws a pending request: the owner goes back to unpaired.
+    const withdrawInvitation = await request(port, "POST", "/tongpin/api/v1/pairing/invitations", {}, owner);
+    assert.strictEqual(withdrawInvitation.status, 201);
+    const joinWithdraw = await request(port, "POST", "/tongpin/api/v1/pairing/join", { code: withdrawInvitation.body.code }, joining);
+    assert.strictEqual(joinWithdraw.status, 200);
+    const withdraw = await request(port, "POST", "/tongpin/api/v1/pairing/cancel", {}, joining);
+    assert.strictEqual(withdraw.status, 200);
+    assert.strictEqual(withdraw.body.cancelled, 1);
+    const ownerPairingAfterWithdraw = await request(port, "GET", "/tongpin/api/v1/pairing", undefined, owner);
+    assert.strictEqual(ownerPairingAfterWithdraw.body.state, "unpaired");
+
+    console.log("Integration test passed: pair, approve, relay, persist, unpair, cancel");
   } finally {
     if (ownerSocket) ownerSocket.terminate();
     if (joiningSocket) joiningSocket.terminate();

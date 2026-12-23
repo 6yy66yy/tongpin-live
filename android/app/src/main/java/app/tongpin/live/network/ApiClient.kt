@@ -147,6 +147,9 @@ object ApiClient {
         JSONObject().put("invitationId", invitationId).put("approved", approved)
     )
 
+    /** Cancels the caller's own waiting/pending invitation (as owner or joiner). Idempotent on the server. */
+    suspend fun cancelInvitation(): JSONObject = call("/api/v1/pairing/cancel", "POST", JSONObject())
+
     suspend fun getPairing(): PairingState = parsePairing(call("/api/v1/pairing", "GET"))
 
     suspend fun getFeed(): FeedState = parseFeed(call("/api/v1/feed?limit=100", "GET"))

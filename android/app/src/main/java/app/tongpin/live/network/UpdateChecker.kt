@@ -51,7 +51,7 @@ object UpdateChecker {
         }.getOrNull()
     }
 
-    private fun isNewer(candidate: String, current: String): Boolean {
+    fun isNewer(candidate: String, current: String): Boolean {
         val c = candidate.split(".").map { it.toIntOrNull() ?: 0 }
         val cur = current.split(".").map { it.toIntOrNull() ?: 0 }
         for (i in 0 until maxOf(c.size, cur.size)) {

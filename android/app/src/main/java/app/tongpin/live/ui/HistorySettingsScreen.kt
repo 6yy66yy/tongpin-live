@@ -399,7 +399,7 @@ internal fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Devices, null, tint = MaterialTheme.colorScheme.primary)
                         Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                            Text("我的设备", fontWeight = FontWeight.Medium)
+                            Text("添加我的第二台设备", fontWeight = FontWeight.Medium)
                             Text("${state.pairing.memberDeviceCount}/2 台设备共享给同一个对象", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
                         }
                     }
@@ -410,8 +410,12 @@ internal fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, 
                             state.inviteExpiresAt in 1..now
                         if (state.inviteKind == "device" && !state.inviteCode.isNullOrBlank() && !deviceInviteExpired) {
                             Text("第二台设备输入这组配对码", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                            Text(state.inviteCode.orEmpty(), fontSize = 28.sp, letterSpacing = 5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
-                            Text("约剩 ${((state.inviteExpiresAt - now) / 60_000L).coerceAtLeast(0L)} 分钟", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                            Text(state.inviteCode.orEmpty(), fontSize = 28.sp, letterSpacing = 5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp).clickable {
+                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("tongpin-code", state.inviteCode.orEmpty()))
+                                android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show()
+                            })
+                            Text("点击码可复制 · 约剩 ${((state.inviteExpiresAt - now) / 60_000L).coerceAtLeast(0L)} 分钟", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                             OutlinedButton(
                                 onClick = viewModel::cancelInvitation,
                                 enabled = !state.isCancellingInvitation && !state.isCreatingInvitation,
@@ -423,9 +427,12 @@ internal fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, 
                             if (deviceInviteExpired) {
                                 Text("设备码已过期，请重新生成", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
                             }
+                            if (state.inviteKind == "recovery" && !state.inviteCode.isNullOrBlank()) {
+                                Text("已有恢复码在生效，设备码与恢复码同时只能存在一个；先取消恢复码再生成设备码", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            }
                             OutlinedButton(
                                 onClick = viewModel::createDeviceInvitation,
-                                enabled = !state.isBusy && !state.isCreatingInvitation && !state.isCancellingInvitation,
+                                enabled = !state.isBusy && !state.isCreatingInvitation && !state.isCancellingInvitation && !(state.inviteKind == "recovery" && !state.inviteCode.isNullOrBlank()),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 if (state.isCreatingInvitation) {
@@ -435,7 +442,7 @@ internal fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, 
                                 } else {
                                     Icon(Icons.Outlined.Key, null)
                                     Spacer(Modifier.size(8.dp))
-                                    Text(if (deviceInviteExpired) "重新生成设备码" else "生成我的设备码")
+                                    Text(if (deviceInviteExpired) "重新生成设备码" else "生成设备码（给我的第二台设备）")
                                 }
                             }
                         }
@@ -471,24 +478,36 @@ internal fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, 
                         !state.inviteCode.isNullOrBlank() && state.inviteExpiresAt in 1..now
                     if (state.inviteKind == "recovery" && !state.inviteCode.isNullOrBlank() && !recoveryInviteExpired) {
                         Text("让对方在新装的 App 里输入这组恢复码", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                        Text(state.inviteCode.orEmpty(), fontSize = 28.sp, letterSpacing = 5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
-                        Text("约剩 ${((state.inviteExpiresAt - now) / 60_000L).coerceAtLeast(0L)} 分钟，输入后还需你确认", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text(state.inviteCode.orEmpty(), fontSize = 28.sp, letterSpacing = 5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp).clickable {
+                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("tongpin-code", state.inviteCode.orEmpty()))
+                            android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show()
+                        })
+                        Text("点击码可复制 · 约剩 ${((state.inviteExpiresAt - now) / 60_000L).coerceAtLeast(0L)} 分钟，输入后还需你确认", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         OutlinedButton(
                             onClick = viewModel::cancelInvitation,
                             enabled = !state.isCancellingInvitation && !state.isCreatingInvitation,
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                         ) { Text(if (state.isCancellingInvitation) "正在取消…" else "取消恢复码") }
                     } else {
+                        if (state.inviteKind == "device" && !state.inviteCode.isNullOrBlank()) {
+                            Text("已有设备码在生效，恢复码与设备码同时只能存在一个；先取消设备码再生成恢复码", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                        }
                         OutlinedButton(
                             onClick = viewModel::createRecoveryInvitation,
-                            enabled = !state.isBusy && !state.isCreatingInvitation && !state.isCancellingInvitation,
+                            enabled = !state.isBusy && !state.isCreatingInvitation && !state.isCancellingInvitation && !(state.inviteKind == "device" && !state.inviteCode.isNullOrBlank()),
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("帮对方恢复（生成恢复码）") }
+                        ) { Text("帮对方恢复配对（生成恢复码）") }
                     }
                     Spacer(Modifier.height(10.dp))
                     if (!state.recoveryCode.isNullOrBlank()) {
                         Text("我的恢复码（只显示这一次，请保存好；重新生成会使旧码失效）", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                        Text(state.recoveryCode.orEmpty(), fontSize = 20.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                        Text(state.recoveryCode.orEmpty(), fontSize = 20.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp).clickable {
+                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("tongpin-recovery-code", state.recoveryCode.orEmpty()))
+                            android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show()
+                        })
+                        Text("点击码可复制", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = viewModel::createRecoveryCode,

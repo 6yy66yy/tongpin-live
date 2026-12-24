@@ -378,7 +378,15 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
         if (_state.value.isCheckingUpdate) return
         val now = System.currentTimeMillis()
         if (!manual && now - Prefs.lastUpdateCheckAt < 24 * 60 * 60_000L) {
-            update { it.copy(updateVersion = Prefs.availableUpdateVersion, updateUrl = Prefs.availableUpdateUrl) }
+            // Drop a cached update that is no longer newer (e.g. just installed).
+            val cached = Prefs.availableUpdateVersion
+            if (cached.isNullOrBlank() || !UpdateChecker.isNewer(cached, BuildConfig.VERSION_NAME)) {
+                Prefs.availableUpdateVersion = null
+                Prefs.availableUpdateUrl = null
+                update { it.copy(updateVersion = null, updateUrl = null) }
+            } else {
+                update { it.copy(updateVersion = cached, updateUrl = Prefs.availableUpdateUrl) }
+            }
             return
         }
         update { it.copy(isCheckingUpdate = true) }

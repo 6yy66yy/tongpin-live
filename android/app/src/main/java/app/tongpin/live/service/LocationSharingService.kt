@@ -207,7 +207,7 @@ class LocationSharingService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
         if (stepSensor != null && activityGranted) {
             runCatching {
-                sensorManager?.registerListener(stepListener, stepSensor, SensorManager.SENSOR_DELAY_NORMAL)
+                sensorManager?.registerListener(stepListener, stepSensor, SensorManager.SENSOR_DELAY_NORMAL, 60_000_000)
             }
         }
     }

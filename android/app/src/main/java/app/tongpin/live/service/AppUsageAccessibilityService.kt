@@ -51,7 +51,20 @@ class AppUsageAccessibilityService : AccessibilityService() {
         }
     }
 
+    private var lastLocationCheckAt = 0L
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // The accessibility service is rarely killed by OEMs; use it as a
+        // watchdog to revive location sharing if it went stale.
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastLocationCheckAt > 5 * 60_000L) {
+            lastLocationCheckAt = nowMs
+            if (Prefs.locationSharingEnabled && Prefs.hasCredentials() &&
+                nowMs - Prefs.lastLocationPublishedAt > 25 * 60_000L
+            ) {
+                runCatching { LocationSharingService.requestImmediate(this) }
+            }
+        }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val packageName = event.packageName?.toString() ?: return
         if (shouldIgnore(packageName)) return

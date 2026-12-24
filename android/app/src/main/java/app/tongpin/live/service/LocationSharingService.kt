@@ -122,6 +122,8 @@ class LocationSharingService : Service() {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        AppLog.init(this)
+        AppLog.log("svc", "location service created")
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, notification("位置共享已开启"))
         locationManager = getSystemService(LocationManager::class.java)
@@ -185,7 +187,8 @@ class LocationSharingService : Service() {
             runCatching {
                 locationManager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, fusedInterval, fusedDistance, listener, Looper.getMainLooper())
                 updatesRegistered = true
-            }
+                AppLog.log("svc", "registered fused interval=${fusedInterval / 1000}s dist=${fusedDistance.toInt()}m mode=$trackingMode")
+            }.onFailure { AppLog.log("svc", "register fused failed: ${it.message}") }
         }
         // Always also register GPS/network: on devices without GMS the fused
         // provider can exist yet stay silent for many minutes while moving
@@ -200,7 +203,8 @@ class LocationSharingService : Service() {
                 runCatching {
                     locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsInterval, distance, listener, Looper.getMainLooper())
                     updatesRegistered = true
-                }
+                    AppLog.log("svc", "registered gps interval=${gpsInterval / 1000}s dist=${distance.toInt()}m mode=$trackingMode")
+                }.onFailure { AppLog.log("svc", "register gps failed: ${it.message}") }
             }
             runCatching {
                 // Idle sentinel: no distance filter. A stationary phone would
@@ -210,7 +214,8 @@ class LocationSharingService : Service() {
                 val networkDistance = if (trackingMode == TrackingMode.IDLE) 0f else distance
                 locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, networkInterval, networkDistance, listener, Looper.getMainLooper())
                 updatesRegistered = true
-            }
+                AppLog.log("svc", "registered network interval=${networkInterval / 1000}s dist=${networkDistance.toInt()}m mode=$trackingMode")
+            }.onFailure { AppLog.log("svc", "register network failed: ${it.message}") }
         }
         if (trackingMode == TrackingMode.IDLE) armSignificantMotion()
         publishRecentCachedLocation()
@@ -318,7 +323,11 @@ class LocationSharingService : Service() {
     }
 
     private fun requestCurrentLocation() {
-        if (!Prefs.locationSharingEnabled || !Prefs.hasCredentials() || !hasLocationPermission()) return
+        if (!Prefs.locationSharingEnabled || !Prefs.hasCredentials() || !hasLocationPermission()) {
+            AppLog.log("loc", "active request skipped: sharing=${Prefs.locationSharingEnabled} cred=${Prefs.hasCredentials()} perm=${hasLocationPermission()}")
+            return
+        }
+        AppLog.log("loc", "active request started mode=$trackingMode")
         val providers = buildList {
             if (ContextCompat.checkSelfPermission(this@LocationSharingService, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                 add(LocationManager.GPS_PROVIDER)
@@ -330,6 +339,7 @@ class LocationSharingService : Service() {
             if (Build.VERSION.SDK_INT >= 30) {
                 runCatching {
                     locationManager.getCurrentLocation(provider, null, mainExecutor) { location ->
+                        AppLog.log("loc", "active $provider -> ${if (location == null) "null (no fix)" else "fix acc=${location.accuracy.toInt()}m age=${(System.currentTimeMillis() - location.time) / 1000}s"}")
                         location?.let {
                             observeMovement(it)
                             // GPS and network callbacks can arrive in either order. Let the
@@ -338,7 +348,7 @@ class LocationSharingService : Service() {
                             publishBestLocation(it, force = true)
                         }
                     }
-                }
+                }.onFailure { AppLog.log("loc", "active $provider failed: ${it.message}") }
             } else {
                 @Suppress("DEPRECATION")
                 runCatching {
@@ -433,6 +443,7 @@ class LocationSharingService : Service() {
     }
 
     override fun onDestroy() {
+        AppLog.log("svc", "location service destroyed")
         watchdogHandler.removeCallbacks(watchdogRunnable)
         if (::locationManager.isInitialized) runCatching { locationManager.removeUpdates(listener) }
         updatesRegistered = false

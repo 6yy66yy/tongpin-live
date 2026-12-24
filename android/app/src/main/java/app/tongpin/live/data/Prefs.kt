@@ -98,6 +98,9 @@ object Prefs {
         get() = preferences.getInt("steps_today_cached", -1)
         set(value) = preferences.edit().putInt("steps_today_cached", value).apply()
 
+    var logEnabled: Boolean
+        get() = preferences.getBoolean("log_enabled", true)
+        set(value) = preferences.edit().putBoolean("log_enabled", value).apply()
     var healthDialogNeverShow: Boolean
         get() = preferences.getBoolean("health_dialog_never_show", false)
         set(value) = preferences.edit().putBoolean("health_dialog_never_show", value).apply()

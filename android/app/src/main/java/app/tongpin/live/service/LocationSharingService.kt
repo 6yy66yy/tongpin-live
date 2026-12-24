@@ -27,6 +27,7 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import app.tongpin.live.R
+import app.tongpin.live.data.AppLog
 import app.tongpin.live.data.Prefs
 import org.json.JSONObject
 import java.util.UUID
@@ -54,6 +55,7 @@ class LocationSharingService : Service() {
             val heartbeat = if (trackingMode == TrackingMode.IDLE) IDLE_HEARTBEAT_MS else MOVING_HEARTBEAT_MS
             val staleMs = System.currentTimeMillis() - lastPublishedAt
             if (Prefs.locationSharingEnabled && staleMs > heartbeat + WATCHDOG_GRACE_MS) {
+                AppLog.log("watchdog", "stale ${staleMs / 60000}min mode=$trackingMode, requesting fix")
                 requestCurrentLocation()
                 // Guarantee at least one point every 30 minutes even when no
                 // fresh fix is available (indoors, GPS silent): republish the
@@ -93,7 +95,17 @@ class LocationSharingService : Service() {
             val now = System.currentTimeMillis()
             if (now - lastStepAt > STEP_THROTTLE_MS) {
                 lastStepAt = now
-                if (trackingMode != TrackingMode.IDLE) lastMovementAt = now
+                lastMovementAt = now
+                // Steps (or cycling vibration counted as steps) also wake the
+                // service from idle; significant-motion alone can miss smooth
+                // cycling, leaving location asleep while clearly moving.
+                if (trackingMode == TrackingMode.IDLE) {
+                    AppLog.log("sensor", "step wake from idle")
+                    trackingMode = TrackingMode.MOVING
+                    configureUpdates(force = true)
+                    updateNotification("移动中，保持位置共享")
+                    requestCurrentLocation()
+                }
             }
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -101,6 +113,7 @@ class LocationSharingService : Service() {
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
+            AppLog.log("loc", "fix ${location.provider} acc=${location.accuracy.toInt()}m speed=${"%.1f".format(location.speed)} mode=$trackingMode")
             observeMovement(location)
             publishBestLocation(location)
         }
@@ -173,7 +186,12 @@ class LocationSharingService : Service() {
                 locationManager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, fusedInterval, fusedDistance, listener, Looper.getMainLooper())
                 updatesRegistered = true
             }
-        } else {
+        }
+        // Always also register GPS/network: on devices without GMS the fused
+        // provider can exist yet stay silent for many minutes while moving
+        // (observed 14 min with no callback). The publish gate dedupes, so
+        // parallel channels cost sampling only, not extra uploads.
+        run {
             // Idle with a significant-motion sensor: GPS stays off, the sensor
             // plus the network sentinel notice departure. Without the sensor,
             // keep the slow idle GPS as before.
@@ -272,6 +290,7 @@ class LocationSharingService : Service() {
         }
         if (nextMode != trackingMode) {
             val wasIdle = trackingMode == TrackingMode.IDLE
+            AppLog.log("mode", "$trackingMode -> $nextMode")
             trackingMode = nextMode
             Prefs.trackingModeName = trackingMode.name
             if (trackingMode == TrackingMode.IDLE) {
@@ -340,7 +359,7 @@ class LocationSharingService : Service() {
         val recordedAt = location.time.takeIf { it > 0L } ?: now
         // Normally reject stale cached fixes, but if nothing has been
         // published for 20 minutes an old fix beats no point at all.
-        val maxAge = if (now - lastPublishedAt > 20 * 60_000L) 2 * 60 * 60_000L else 10 * 60_000L
+        val maxAge = if (now - lastPublishedAt > 10 * 60_000L) 2 * 60 * 60_000L else 10 * 60_000L
         if (recordedAt < now - maxAge || recordedAt > now + 60 * 1000L) return
 
         val previous = lastPublishedLocation
@@ -362,6 +381,7 @@ class LocationSharingService : Service() {
 
         lastPublishedLocation = Location(location)
         lastPublishedAt = now
+        AppLog.log("loc", "publish ${location.provider} acc=${location.accuracy.toInt()}m force=$force mode=$trackingMode")
         val payload = JSONObject()
             .put("eventId", UUID.randomUUID().toString())
             .put("latitude", location.latitude)
@@ -452,8 +472,8 @@ class LocationSharingService : Service() {
         private const val IDLE_HEARTBEAT_MS = 10 * 60_000L
         private const val STEP_THROTTLE_MS = 30_000L
         private const val WATCHDOG_INTERVAL_MS = 5 * 60_000L
-        private const val WATCHDOG_GRACE_MS = 2 * 60_000L
-        private const val MAX_STALE_MS = 25 * 60_000L
+        private const val WATCHDOG_GRACE_MS = 0L
+        private const val MAX_STALE_MS = 15 * 60_000L
         private const val ANCHOR_RADIUS_METERS = 150f
 
         fun start(context: Context) = startService(context, Intent(context, LocationSharingService::class.java))

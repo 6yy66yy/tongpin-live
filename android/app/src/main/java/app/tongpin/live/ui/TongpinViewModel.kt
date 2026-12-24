@@ -63,6 +63,7 @@ data class TongpinUiState(
     /** The couple invitation this device created has expired; the waiting screen offers regenerate/cancel. */
     val inviteExpired: Boolean = false,
     val isCreatingInvitation: Boolean = false,
+    val creatingInviteKind: String? = null,
     val isJoiningInvitation: Boolean = false,
     val isCancellingInvitation: Boolean = false,
     val deviceName: String = "我的手机",
@@ -191,7 +192,7 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
                 ownEvents = _state.value.ownEvents
                 ownLocation = _state.value.ownLocation
             }
-            val keepDeviceInvite = Prefs.invitationKind == "device"
+            val keepDeviceInvite = Prefs.invitationKind == "device" || Prefs.invitationKind == "recovery"
             val previousState = _state.value.pairing.state
             val nowMs = System.currentTimeMillis()
             // Our own couple invitation just expired (or was rejected/cancelled) while we
@@ -369,7 +370,7 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
                 ensureDevice(name)
                 createInvitationNow("couple")
             }.onFailure { error -> update { it.copy(error = friendlyError(error)) } }
-            update { it.copy(isCreatingInvitation = false, isBusy = false) }
+            update { it.copy(isCreatingInvitation = false, creatingInviteKind = null, isBusy = false) }
         }
     }
 
@@ -408,12 +409,12 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
 
     fun createRecoveryInvitation() {
         if (_state.value.isCreatingInvitation || _state.value.isCancellingInvitation) return
-        update { it.copy(isCreatingInvitation = true, isBusy = true, error = null) }
+        update { it.copy(isCreatingInvitation = true, creatingInviteKind = "recovery", isBusy = true, error = null) }
         viewModelScope.launch {
             runCatching {
                 createInvitationNow("recovery")
             }.onFailure { error -> update { it.copy(error = friendlyError(error)) } }
-            update { it.copy(isCreatingInvitation = false, isBusy = false) }
+            update { it.copy(isCreatingInvitation = false, creatingInviteKind = null, isBusy = false) }
         }
     }
 
@@ -431,12 +432,12 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
 
     fun createDeviceInvitation() {
         if (_state.value.isCreatingInvitation || _state.value.isCancellingInvitation) return
-        update { it.copy(isCreatingInvitation = true, isBusy = true, error = null) }
+        update { it.copy(isCreatingInvitation = true, creatingInviteKind = "device", isBusy = true, error = null) }
         viewModelScope.launch {
             runCatching {
                 createInvitationNow("device")
             }.onFailure { error -> update { it.copy(error = friendlyError(error)) } }
-            update { it.copy(isCreatingInvitation = false, isBusy = false) }
+            update { it.copy(isCreatingInvitation = false, creatingInviteKind = null, isBusy = false) }
         }
     }
 

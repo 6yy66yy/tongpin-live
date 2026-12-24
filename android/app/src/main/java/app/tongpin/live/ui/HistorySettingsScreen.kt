@@ -435,7 +435,7 @@ internal fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, 
                                 enabled = !state.isBusy && !state.isCreatingInvitation && !state.isCancellingInvitation && !(state.inviteKind == "recovery" && !state.inviteCode.isNullOrBlank()),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (state.isCreatingInvitation) {
+                                if (state.creatingInviteKind == "device") {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     Spacer(Modifier.size(8.dp))
                                     Text("正在生成…")
@@ -497,7 +497,15 @@ internal fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, 
                             onClick = viewModel::createRecoveryInvitation,
                             enabled = !state.isBusy && !state.isCreatingInvitation && !state.isCancellingInvitation && !(state.inviteKind == "device" && !state.inviteCode.isNullOrBlank()),
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("帮对方恢复配对（生成恢复码）") }
+                        ) {
+                            if (state.creatingInviteKind == "recovery") {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.size(8.dp))
+                                Text("正在生成…")
+                            } else {
+                                Text("帮对方恢复配对（生成恢复码）")
+                            }
+                        }
                     }
                     Spacer(Modifier.height(10.dp))
                     if (!state.recoveryCode.isNullOrBlank()) {
@@ -558,6 +566,64 @@ internal fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, 
             SettingCard {
                 SettingRow(Icons.Outlined.Person, "重新配对", "解除后双方需要重新确认") {
                     TextButton(onClick = { showUnpair = true }) { Text("解除") }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            var logExpanded by remember { mutableStateOf(false) }
+            var logEnabled by remember { mutableStateOf(Prefs.logEnabled) }
+            var logSize by remember { mutableStateOf(app.tongpin.live.data.AppLog.sizeBytes()) }
+            SettingCard {
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { logExpanded = !logExpanded },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.Key, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                            Text("诊断日志", fontWeight = FontWeight.Medium)
+                            Text("排查定位等问题时导出", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
+                        }
+                        Text(if (logExpanded) "收起" else "展开", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+                    }
+                    if (logExpanded) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("记录日志", Modifier.weight(1f))
+                            Switch(checked = logEnabled, onCheckedChange = {
+                                logEnabled = it
+                                Prefs.logEnabled = it
+                            })
+                        }
+                        Text("日志大小约 ${logSize / 1024} KB", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val file = app.tongpin.live.data.AppLog.file()
+                                        if (file != null && file.exists()) {
+                                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                context, "app.tongpin.live.fileprovider", file
+                                            )
+                                            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(android.content.Intent.createChooser(intent, "导出诊断日志"))
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("导出日志") }
+                            OutlinedButton(
+                                onClick = {
+                                    app.tongpin.live.data.AppLog.clear()
+                                    logSize = app.tongpin.live.data.AppLog.sizeBytes()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("清理日志") }
+                        }
+                    }
                 }
             }
             ErrorText(state.error)

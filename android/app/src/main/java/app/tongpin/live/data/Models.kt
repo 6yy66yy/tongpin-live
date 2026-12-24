@@ -28,7 +28,8 @@ data class PairingState(
 
 data class DeviceRequest(
     val invitationId: String,
-    val device: DeviceSummary
+    val device: DeviceSummary,
+    val kind: String? = null
 )
 
 data class StatusEvent(

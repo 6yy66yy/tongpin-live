@@ -266,17 +266,17 @@ private fun SetupScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
                     } else {
                         OutlinedTextField(
                             value = code,
-                            onValueChange = { code = it.filter(Char::isDigit).take(8) },
-                            label = { Text("8 位配对码") },
+                            onValueChange = { code = it.filter { c -> c.isLetterOrDigit() || c == '-' }.take(24) },
+                            label = { Text("8 位配对码 / 恢复码") },
                             leadingIcon = { Icon(Icons.Outlined.Key, null) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(10.dp))
                         Button(
                             onClick = { viewModel.joinInvitation(code) },
-                            enabled = !state.isBusy && !state.isJoiningInvitation && code.length == 8,
+                            enabled = !state.isBusy && !state.isJoiningInvitation &&
+                                (code.filter(Char::isDigit).length == 8 || code.filter(Char::isLetterOrDigit).length == 20),
                             modifier = Modifier.fillMaxWidth().height(50.dp)
                         ) {
                             if (state.isJoiningInvitation) {
@@ -286,7 +286,7 @@ private fun SetupScreen(state: TongpinUiState, viewModel: TongpinViewModel) {
                             } else {
                                 Icon(Icons.Outlined.Check, null)
                                 Spacer(Modifier.size(8.dp))
-                                Text("提交配对请求")
+                                Text("提交配对 / 恢复请求")
                             }
                         }
                     }
@@ -2365,7 +2365,7 @@ private fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, m
                         Spacer(Modifier.height(12.dp))
                         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer), shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp)) {
-                                Text("收到第二台设备请求", fontWeight = FontWeight.Medium)
+                                Text(if (request.kind == "recovery") "收到恢复配对请求（确认后旧设备将被撤销）" else "收到第二台设备请求", fontWeight = FontWeight.Medium)
                                 Text(request.device.name, modifier = Modifier.padding(top = 3.dp))
                                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = { viewModel.approveInvitation(request.invitationId, false) }, modifier = Modifier.weight(1f)) { Text("拒绝") }
@@ -2374,6 +2374,48 @@ private fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, m
                             }
                         }
                     }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            SettingCard {
+                Column(Modifier.padding(vertical = 14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Key, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                            Text("配对恢复", fontWeight = FontWeight.Medium)
+                            Text("对方卸载重装后，用恢复码找回之前的配对", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val recoveryInviteExpired = state.inviteKind == "recovery" &&
+                        !state.inviteCode.isNullOrBlank() && state.inviteExpiresAt in 1..now
+                    if (state.inviteKind == "recovery" && !state.inviteCode.isNullOrBlank() && !recoveryInviteExpired) {
+                        Text("让对方在新装的 App 里输入这组恢复码", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text(state.inviteCode.orEmpty(), fontSize = 28.sp, letterSpacing = 5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                        Text("约剩 ${((state.inviteExpiresAt - now) / 60_000L).coerceAtLeast(0L)} 分钟，输入后还需你确认", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        OutlinedButton(
+                            onClick = viewModel::cancelInvitation,
+                            enabled = !state.isCancellingInvitation && !state.isCreatingInvitation,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        ) { Text(if (state.isCancellingInvitation) "正在取消…" else "取消恢复码") }
+                    } else {
+                        OutlinedButton(
+                            onClick = viewModel::createRecoveryInvitation,
+                            enabled = !state.isBusy && !state.isCreatingInvitation && !state.isCancellingInvitation,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("帮对方恢复（生成恢复码）") }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (!state.recoveryCode.isNullOrBlank()) {
+                        Text("我的恢复码（只显示这一次，请保存好；重新生成会使旧码失效）", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text(state.recoveryCode.orEmpty(), fontSize = 20.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::createRecoveryCode,
+                        enabled = !state.isBusy,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    ) { Text(if (state.recoveryCode.isNullOrBlank()) "生成我的恢复码" else "重新生成我的恢复码") }
+                    Text("两边都卸载时，各自输入自己的恢复码即可找回配对；恢复码用一次即失效。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 }
             }
             Spacer(Modifier.height(14.dp))

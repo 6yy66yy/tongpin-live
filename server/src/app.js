@@ -443,9 +443,10 @@ function createTongpinServer(options = {}) {
 
     if (req.method === "POST" && route === `${basePath}/api/v1/pairing/invitations`) {
       const body = await readJson(req);
-      const kind = body.kind === "device" ? "device" : "couple";
+      const kind = body.kind === "device" ? "device" : body.kind === "recovery" ? "recovery" : "couple";
       if (kind === "couple" && db.isPaired(device.id)) throw apiError(409, "DEVICE_ALREADY_PAIRED", "设备已经配对");
       if (kind === "device" && !db.canAddDevice(device.id)) throw apiError(409, "DEVICE_LIMIT_REACHED", "每个人最多绑定两台设备");
+      if (kind === "recovery" && !db.isPaired(device.id)) throw apiError(409, "NOT_PAIRED", "尚未配对，无法帮对方恢复");
       let code;
       let codeHash;
       do {
@@ -456,6 +457,7 @@ function createTongpinServer(options = {}) {
         id: randomId(),
         kind,
         ownerDeviceId: device.id,
+        targetMemberId: kind === "recovery" ? db.getPartnerDeviceIds(device.id).length ? db.getDevice(db.getPartnerDeviceIds(device.id)[0]).member_id : null : null,
         codeHash,
         createdAt: now,
         expiresAt: now + PAIRING_TTL_MS
@@ -528,6 +530,33 @@ function createTongpinServer(options = {}) {
         if (affectedDeviceId !== device.id) sendToDevice(affectedDeviceId, { type: "pair_cancelled" });
       }
       return json(res, 200, { state: "cancelled", cancelled: result.cancelled });
+    }
+
+    if (req.method === "POST" && route === `${basePath}/api/v1/recovery/code`) {
+      await readJson(req);
+      const raw = crypto.randomBytes(10).toString("hex").toUpperCase();
+      const code = raw.replace(/(.{4})/g, "$1-").replace(/-$/, "");
+      db.setRecoveryCode(device.id, pairingCodeHash(raw), now);
+      return json(res, 201, { code });
+    }
+
+    if (req.method === "POST" && route === `${basePath}/api/v1/recovery/claim`) {
+      const body = await readJson(req);
+      const raw = typeof body.code === "string" ? body.code.replace(/[^0-9a-fA-F]/g, "").toUpperCase() : "";
+      if (!/^[0-9A-F]{20}$/.test(raw)) throw apiError(400, "INVALID_RECOVERY_CODE", "恢复码格式无效");
+      let result;
+      try {
+        result = db.claimRecoveryCode(device.id, pairingCodeHash(raw));
+      } catch (error) {
+        if (error.message === "RECOVERY_CODE_NOT_FOUND") throw apiError(404, "RECOVERY_CODE_NOT_FOUND", "恢复码无效或已被使用");
+        throw mapDatabaseError(error);
+      }
+      if (result.partnerMemberId) {
+        for (const partnerDeviceId of db.getMemberDeviceIds(result.partnerMemberId)) {
+          sendToDevice(partnerDeviceId, { type: "paired" });
+        }
+      }
+      return json(res, 200, { state: "recovered", paired: Boolean(result.partnerMemberId) });
     }
 
     if (req.method === "GET" && route === `${basePath}/api/v1/pairing`) {

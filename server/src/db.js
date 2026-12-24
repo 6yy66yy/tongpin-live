@@ -6,7 +6,7 @@ function clone(value) {
   return value ? { ...value } : value;
 }
 
-const COLLECTIONS = ["devices", "invitations", "statuses", "presence", "locations", "events", "location_events"];
+const COLLECTIONS = ["devices", "invitations", "statuses", "presence", "locations", "events", "location_events", "recovery_codes"];
 
 function emptyState() {
   return {
@@ -16,7 +16,8 @@ function emptyState() {
     presence: {},
     events: [],
     locations: {},
-    location_events: []
+    location_events: [],
+    recovery_codes: {}
   };
 }
 
@@ -28,7 +29,8 @@ function normalizeState(parsed) {
     presence: parsed.presence && typeof parsed.presence === "object" ? parsed.presence : {},
     events: Array.isArray(parsed.events) ? parsed.events : [],
     locations: parsed.locations && typeof parsed.locations === "object" ? parsed.locations : {},
-    location_events: Array.isArray(parsed.location_events) ? parsed.location_events : []
+    location_events: Array.isArray(parsed.location_events) ? parsed.location_events : [],
+    recovery_codes: parsed.recovery_codes && typeof parsed.recovery_codes === "object" ? parsed.recovery_codes : {}
   };
 }
 
@@ -265,6 +267,25 @@ function createDatabase(databasePath) {
     if (changed) persist();
   }
 
+  // Bind a fresh device to an existing member identity (reinstall
+  // recovery). Other devices of that member are revoked: their tokens stop
+  // working, which is the point when the old install is gone or lost.
+  function reclaimMember(memberId, joining, partnerMember) {
+    for (const device of Object.values(state.devices)) {
+      if (device.member_id === memberId && device.id !== joining.id) {
+        delete state.devices[device.id];
+        delete state.statuses[device.id];
+        delete state.presence[device.id];
+        delete state.locations[device.id];
+      }
+    }
+    joining.member_id = memberId;
+    joining.primary_device_id = joining.id;
+    joining.partner_member_id = partnerMember || null;
+    joining.partner_id = null;
+    if (partnerMember) setPartnerLinks(memberId, partnerMember);
+  }
+
   return {
     createDevice(device) {
       state.devices[device.id] = {
@@ -338,6 +359,7 @@ function createDatabase(databasePath) {
         id: invite.id,
         kind: invite.kind || "couple",
         owner_device_id: invite.ownerDeviceId,
+        target_member_id: invite.targetMemberId || null,
         joining_device_id: null,
         code_hash: invite.codeHash,
         state: "waiting",
@@ -359,6 +381,12 @@ function createDatabase(databasePath) {
       if (!owner || !joining || owner.id === joining.id) throw new Error("PAIRING_CODE_UNAVAILABLE");
       if (invite.kind === "device") {
         if (!partnerMemberId(owner) || partnerMemberId(joining) || memberDeviceIds(owner.member_id).length >= 2) {
+          throw new Error("DEVICE_ALREADY_PAIRED");
+        }
+      } else if (invite.kind === "recovery") {
+        // Partner-assisted recovery: the owner is the still-paired partner,
+        // the joining device reclaims the owner's partner member identity.
+        if (!partnerMemberId(owner) || partnerMemberId(joining) || invite.target_member_id !== partnerMemberId(owner)) {
           throw new Error("DEVICE_ALREADY_PAIRED");
         }
       } else if (partnerMemberId(owner) || partnerMemberId(joining)) {
@@ -383,7 +411,12 @@ function createDatabase(databasePath) {
         persist();
         return { approved: false, kind: invite.kind, owner: clone(owner), joining: clone(joining) };
       }
-      if (invite.kind === "device") {
+      if (invite.kind === "recovery") {
+        if (partnerMemberId(joining) || invite.target_member_id !== partnerMemberId(owner)) {
+          throw new Error("DEVICE_ALREADY_PAIRED");
+        }
+        reclaimMember(invite.target_member_id, joining, owner.member_id);
+      } else if (invite.kind === "device") {
         if (partnerMemberId(joining) || memberDeviceIds(owner.member_id).length >= 2) {
           throw new Error("DEVICE_ALREADY_PAIRED");
         }
@@ -432,6 +465,34 @@ function createDatabase(databasePath) {
       if (cancelled > 0) persist();
       return { cancelled, affectedDeviceIds: [...affected] };
     },
+    setRecoveryCode(deviceId, codeHash, now) {
+      const device = getDeviceInternal(deviceId);
+      if (!device) return false;
+      state.recovery_codes[device.member_id] = { code_hash: codeHash, created_at: now };
+      persist();
+      return true;
+    },
+    hasRecoveryCode(deviceId) {
+      const device = getDeviceInternal(deviceId);
+      return Boolean(device && state.recovery_codes[device.member_id]);
+    },
+    claimRecoveryCode(deviceId, codeHash) {
+      const joining = getDeviceInternal(deviceId);
+      if (!joining || partnerMemberId(joining)) throw new Error("DEVICE_ALREADY_PAIRED");
+      const entry = Object.entries(state.recovery_codes).find(([, v]) => v.code_hash === codeHash);
+      if (!entry) throw new Error("RECOVERY_CODE_NOT_FOUND");
+      const [memberId] = entry;
+      if (memberId === joining.member_id) throw new Error("RECOVERY_CODE_NOT_FOUND");
+      // Partner link is stored on the member's existing devices; recover it
+      // before reclaiming (which deletes those devices).
+      const existing = Object.values(state.devices).find((d) => d.member_id === memberId);
+      const partnerMember = existing ? partnerMemberId(existing) : null;
+      reclaimMember(memberId, joining, partnerMember);
+      // One-time use: the code that was just used no longer works.
+      delete state.recovery_codes[memberId];
+      persist();
+      return { memberId, partnerMemberId: partnerMember };
+    },
     getPairingState(deviceId, now) {
       expireInvites(now);
       const device = getDeviceInternal(deviceId);
@@ -441,7 +502,7 @@ function createDatabase(databasePath) {
         const pendingDeviceInvite = Object.values(state.invitations)
           .filter((invite) => {
             const owner = getDeviceInternal(invite.owner_device_id);
-            return invite.kind === "device" && owner?.member_id === device.member_id && invite.state === "pending";
+            return ["device", "recovery"].includes(invite.kind) && owner?.member_id === device.member_id && invite.state === "pending";
           })
           .sort((a, b) => b.created_at - a.created_at)[0];
         const pendingDevice = pendingDeviceInvite?.joining_device_id
@@ -453,7 +514,7 @@ function createDatabase(databasePath) {
           memberDeviceCount: memberDeviceIds(device.member_id).length,
           canAddDevice: memberDeviceIds(device.member_id).length < 2,
           pendingDeviceRequest: pendingDeviceInvite && pendingDevice
-            ? { invitationId: pendingDeviceInvite.id, device: { id: pendingDevice.id, name: pendingDevice.name } }
+            ? { invitationId: pendingDeviceInvite.id, kind: pendingDeviceInvite.kind, device: { id: pendingDevice.id, name: pendingDevice.name } }
             : null
         };
       }

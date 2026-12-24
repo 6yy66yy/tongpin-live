@@ -326,7 +326,41 @@ async function run() {
     const ownerPairingAfterWithdraw = await request(port, "GET", "/tongpin/api/v1/pairing", undefined, owner);
     assert.strictEqual(ownerPairingAfterWithdraw.body.state, "unpaired");
 
-    console.log("Integration test passed: pair, approve, relay, persist, unpair, cancel");
+    // Recovery: re-pair, then partner-assisted reclaim after a reinstall.
+    const rePairInvite = await request(port, "POST", "/tongpin/api/v1/pairing/invitations", {}, owner);
+    await request(port, "POST", "/tongpin/api/v1/pairing/join", { code: rePairInvite.body.code }, joining);
+    await request(port, "POST", "/tongpin/api/v1/pairing/respond", { invitationId: rePairInvite.body.invitationId, approved: true }, owner);
+    const ownerRecoveryCode = await request(port, "POST", "/tongpin/api/v1/recovery/code", {}, owner);
+    assert.strictEqual(ownerRecoveryCode.status, 201);
+    assert.match(ownerRecoveryCode.body.code, /^[0-9A-F]{4}(-[0-9A-F]{4}){4}$/);
+
+    const recoveryInvite = await request(port, "POST", "/tongpin/api/v1/pairing/invitations", { kind: "recovery" }, owner);
+    assert.strictEqual(recoveryInvite.status, 201);
+    const reinstalled = (await request(port, "POST", "/tongpin/api/v1/devices", { name: "对象的新手机" })).body;
+    const recoveryJoin = await request(port, "POST", "/tongpin/api/v1/pairing/join", { code: recoveryInvite.body.code }, reinstalled);
+    assert.strictEqual(recoveryJoin.status, 200);
+    assert.strictEqual(recoveryJoin.body.kind, "recovery");
+    const recoveryApprove = await request(port, "POST", "/tongpin/api/v1/pairing/respond", { invitationId: recoveryInvite.body.invitationId, approved: true }, owner);
+    assert.strictEqual(recoveryApprove.status, 200);
+    const reinstalledPairing = await request(port, "GET", "/tongpin/api/v1/pairing", undefined, reinstalled);
+    assert.strictEqual(reinstalledPairing.body.state, "paired");
+    // The old install's token is revoked.
+    const oldJoiningPairing = await request(port, "GET", "/tongpin/api/v1/pairing", undefined, joining);
+    assert.strictEqual(oldJoiningPairing.status, 401);
+
+    // Recovery code claim: a fresh device reclaims the owner's member.
+    const ownerReinstalled = (await request(port, "POST", "/tongpin/api/v1/devices", { name: "我的新手机2" })).body;
+    const claimWrong = await request(port, "POST", "/tongpin/api/v1/recovery/claim", { code: "0000-0000-0000-0000-0000" }, ownerReinstalled);
+    assert.strictEqual(claimWrong.status, 404);
+    const claim = await request(port, "POST", "/tongpin/api/v1/recovery/claim", { code: ownerRecoveryCode.body.code }, ownerReinstalled);
+    assert.strictEqual(claim.status, 200);
+    assert.strictEqual(claim.body.paired, true);
+    const claimedPairing = await request(port, "GET", "/tongpin/api/v1/pairing", undefined, ownerReinstalled);
+    assert.strictEqual(claimedPairing.body.state, "paired");
+    const oldOwnerPairing = await request(port, "GET", "/tongpin/api/v1/pairing", undefined, owner);
+    assert.strictEqual(oldOwnerPairing.status, 401);
+
+    console.log("Integration test passed: pair, approve, relay, persist, unpair, cancel, recovery");
   } finally {
     if (ownerSocket) ownerSocket.terminate();
     if (joiningSocket) joiningSocket.terminate();

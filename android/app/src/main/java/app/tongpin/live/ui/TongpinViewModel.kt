@@ -54,6 +54,7 @@ data class TongpinUiState(
     val inviteCode: String? = null,
     val inviteExpiresAt: Long = 0L,
     val inviteKind: String? = null,
+    val recoveryCode: String? = null,
     /** The couple invitation this device created has expired; the waiting screen offers regenerate/cancel. */
     val inviteExpired: Boolean = false,
     val isCreatingInvitation: Boolean = false,
@@ -366,6 +367,29 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun createRecoveryInvitation() {
+        if (_state.value.isCreatingInvitation || _state.value.isCancellingInvitation) return
+        update { it.copy(isCreatingInvitation = true, isBusy = true, error = null) }
+        viewModelScope.launch {
+            runCatching {
+                createInvitationNow("recovery")
+            }.onFailure { error -> update { it.copy(error = friendlyError(error)) } }
+            update { it.copy(isCreatingInvitation = false, isBusy = false) }
+        }
+    }
+
+    fun createRecoveryCode() {
+        if (_state.value.isBusy) return
+        update { it.copy(isBusy = true, error = null) }
+        viewModelScope.launch {
+            runCatching {
+                val code = ApiClient.createRecoveryCode()
+                update { it.copy(recoveryCode = code) }
+            }.onFailure { error -> update { it.copy(error = friendlyError(error)) } }
+            update { it.copy(isBusy = false) }
+        }
+    }
+
     fun createDeviceInvitation() {
         if (_state.value.isCreatingInvitation || _state.value.isCancellingInvitation) return
         update { it.copy(isCreatingInvitation = true, isBusy = true, error = null) }
@@ -454,19 +478,21 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
         if (_state.value.isJoiningInvitation || _state.value.isCancellingInvitation) return
         val name = _state.value.deviceName.trim()
         val normalized = code.filter { it.isDigit() }
+        val recoveryRaw = code.filter { it.isLetterOrDigit() }
+        val isRecoveryCode = normalized.length != 8 && recoveryRaw.length == 20
         if (name.isEmpty()) {
             update { it.copy(error = "先填写设备名称") }
             return
         }
-        if (normalized.length != 8) {
-            update { it.copy(error = "配对码需要 8 位数字") }
+        if (normalized.length != 8 && !isRecoveryCode) {
+            update { it.copy(error = "请输入 8 位配对码，或 20 位恢复码") }
             return
         }
         update { it.copy(isJoiningInvitation = true, isBusy = true, error = null) }
         viewModelScope.launch {
             runCatching {
                 ensureDevice(name)
-                ApiClient.joinInvitation(normalized)
+                if (isRecoveryCode) ApiClient.claimRecoveryCode(code) else ApiClient.joinInvitation(normalized)
                 RealtimeService.start(getApplication())
                 lastRefreshAt = 0L
                 refreshNow()

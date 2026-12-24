@@ -169,6 +169,15 @@ object ApiClient {
     /** Cancels the caller's own waiting/pending invitation (as owner or joiner). Idempotent on the server. */
     suspend fun cancelInvitation(): JSONObject = call("/api/v1/pairing/cancel", "POST", JSONObject())
 
+    suspend fun createRecoveryCode(): String =
+        call("/api/v1/recovery/code", "POST", JSONObject()).getString("code")
+
+    suspend fun claimRecoveryCode(code: String): JSONObject = call(
+        "/api/v1/recovery/claim",
+        "POST",
+        JSONObject().put("code", code)
+    )
+
     suspend fun getPairing(): PairingState = parsePairing(call("/api/v1/pairing", "GET"))
 
     suspend fun getFeed(): FeedState = parseFeed(call("/api/v1/feed?limit=100", "GET"))
@@ -220,7 +229,7 @@ object ApiClient {
         val owner = json.optJSONObject("ownerDevice")?.let(::parseDevice)
         val pendingDeviceRequest = json.optJSONObject("pendingDeviceRequest")?.let { request ->
             val device = request.optJSONObject("device")?.let(::parseDevice) ?: return@let null
-            DeviceRequest(request.optString("invitationId"), device)
+            DeviceRequest(request.optString("invitationId"), device, request.optStringOrNull("kind"))
         }
         return PairingState(
             state = json.optString("state", "unpaired"),

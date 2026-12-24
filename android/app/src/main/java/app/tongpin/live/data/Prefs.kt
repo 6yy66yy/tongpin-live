@@ -138,6 +138,18 @@ object Prefs {
         get() = preferences.getLong("anchor_set_at", 0L)
         set(value) = preferences.edit().putLong("anchor_set_at", value).apply()
 
+    var lastUpdateCheckAt: Long
+        get() = preferences.getLong("last_update_check_at", 0L)
+        set(value) = preferences.edit().putLong("last_update_check_at", value).apply()
+
+    var availableUpdateVersion: String?
+        get() = preferences.getString("available_update_version", null)
+        set(value) = preferences.edit().putString("available_update_version", value).apply()
+
+    var availableUpdateUrl: String?
+        get() = preferences.getString("available_update_url", null)
+        set(value) = preferences.edit().putString("available_update_url", value).apply()
+
     fun hasCredentials(): Boolean = !deviceId.isNullOrBlank() && !deviceToken.isNullOrBlank()
 
     fun clearCredentials() {

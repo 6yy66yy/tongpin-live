@@ -15,6 +15,7 @@ import app.tongpin.live.data.Prefs
 import app.tongpin.live.data.StatusEvent
 import app.tongpin.live.data.LocationFeed
 import app.tongpin.live.network.ApiClient
+import app.tongpin.live.network.UpdateChecker
 import app.tongpin.live.network.ApiException
 import app.tongpin.live.service.RealtimeService
 import app.tongpin.live.service.LocationSharingService
@@ -55,6 +56,10 @@ data class TongpinUiState(
     val inviteExpiresAt: Long = 0L,
     val inviteKind: String? = null,
     val recoveryCode: String? = null,
+    val updateVersion: String? = null,
+    val updateUrl: String? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateChecked: Boolean = false,
     /** The couple invitation this device created has expired; the waiting screen offers regenerate/cancel. */
     val inviteExpired: Boolean = false,
     val isCreatingInvitation: Boolean = false,
@@ -96,6 +101,7 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
         }
         applyRealtimeSnapshot(includeFeed = true, includeLocation = true)
         refresh()
+        checkUpdate()
     }
 
     fun refresh() {
@@ -364,6 +370,31 @@ class TongpinViewModel(application: Application) : AndroidViewModel(application)
                 createInvitationNow("couple")
             }.onFailure { error -> update { it.copy(error = friendlyError(error)) } }
             update { it.copy(isCreatingInvitation = false, isBusy = false) }
+        }
+    }
+
+    /** Quiet daily check; manual=true from the Settings row. */
+    fun checkUpdate(manual: Boolean = false) {
+        if (_state.value.isCheckingUpdate) return
+        val now = System.currentTimeMillis()
+        if (!manual && now - Prefs.lastUpdateCheckAt < 24 * 60 * 60_000L) {
+            update { it.copy(updateVersion = Prefs.availableUpdateVersion, updateUrl = Prefs.availableUpdateUrl) }
+            return
+        }
+        update { it.copy(isCheckingUpdate = true) }
+        viewModelScope.launch {
+            val info = UpdateChecker.check()
+            Prefs.lastUpdateCheckAt = System.currentTimeMillis()
+            Prefs.availableUpdateVersion = info?.version
+            Prefs.availableUpdateUrl = info?.downloadUrl
+            update {
+                it.copy(
+                    updateVersion = info?.version,
+                    updateUrl = info?.downloadUrl,
+                    isCheckingUpdate = false,
+                    updateChecked = true
+                )
+            }
         }
     }
 

@@ -2426,6 +2426,37 @@ private fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, m
             }
             Spacer(Modifier.height(14.dp))
             SettingCard {
+                SettingRow(
+                    Icons.Outlined.Key,
+                    "检查更新",
+                    when {
+                        state.isCheckingUpdate -> "正在检查…"
+                        !state.updateVersion.isNullOrBlank() -> "有新版 ${state.updateVersion}（当前 ${BuildConfig.VERSION_NAME}）"
+                        state.updateChecked -> "已是最新版 ${BuildConfig.VERSION_NAME}"
+                        else -> "当前版本 ${BuildConfig.VERSION_NAME}"
+                    }
+                ) {
+                    if (!state.updateVersion.isNullOrBlank() && !state.updateUrl.isNullOrBlank()) {
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(state.updateUrl)
+                                    )
+                                )
+                            }
+                        }) { Text("下载") }
+                    } else {
+                        TextButton(
+                            onClick = { viewModel.checkUpdate(manual = true) },
+                            enabled = !state.isCheckingUpdate
+                        ) { Text("检查") }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            SettingCard {
                 SettingRow(Icons.Outlined.Person, "重新配对", "解除后双方需要重新确认") {
                     TextButton(onClick = { showUnpair = true }) { Text("解除") }
                 }

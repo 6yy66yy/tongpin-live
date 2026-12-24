@@ -8,6 +8,8 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
@@ -113,6 +115,7 @@ class LocationSharingService : Service() {
         setupMotionSensors()
         configureUpdates()
         watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
+        LocationWatchdogReceiver.schedule(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -132,6 +135,7 @@ class LocationSharingService : Service() {
     }
 
     private fun configureUpdates(force: Boolean = false) {
+        Prefs.trackingModeName = trackingMode.name
         if (!Prefs.locationSharingEnabled || !Prefs.hasCredentials()) return
         if (!hasLocationPermission()) {
             stopSelf()
@@ -142,8 +146,9 @@ class LocationSharingService : Service() {
         updatesRegistered = false
         // Sampling is what costs battery, so intervals are deliberately long:
         // this is a "which place did they go to" granularity, not a track log.
+        val charging = isCharging()
         val gpsInterval = when (trackingMode) {
-            TrackingMode.MOVING, TrackingMode.FAST -> MOVING_INTERVAL_MS
+            TrackingMode.MOVING, TrackingMode.FAST -> if (charging) MOVING_INTERVAL_MS / 2 else MOVING_INTERVAL_MS
             TrackingMode.IDLE -> IDLE_GPS_INTERVAL_MS
         }
         // While idle, network location stays on a shorter leash as a cheap
@@ -156,24 +161,38 @@ class LocationSharingService : Service() {
             TrackingMode.IDLE -> IDLE_DISTANCE_METERS
         }
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        // Idle with a significant-motion sensor: GPS stays off, the sensor
-        // plus the network sentinel notice departure. Without the sensor,
-        // keep the slow idle GPS as before.
-        val gpsNeeded = trackingMode != TrackingMode.IDLE || significantMotionSensor == null
-        if (fine && gpsNeeded) {
+        // Prefer the system fused provider (API 31+): the OS fuses GPS,
+        // Wi-Fi and cell signals and batches delivery, which is cheaper
+        // than running GPS and network channels side by side.
+        val fusedAvailable = Build.VERSION.SDK_INT >= 31 &&
+            runCatching { locationManager.allProviders.contains(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
+        if (fusedAvailable) {
+            val fusedInterval = if (trackingMode == TrackingMode.IDLE) IDLE_GPS_INTERVAL_MS else gpsInterval
+            val fusedDistance = if (trackingMode == TrackingMode.IDLE) 0f else distance
             runCatching {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsInterval, distance, listener, Looper.getMainLooper())
+                locationManager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, fusedInterval, fusedDistance, listener, Looper.getMainLooper())
                 updatesRegistered = true
             }
-        }
-        runCatching {
-            // Idle sentinel: no distance filter. A stationary phone would
-            // otherwise never receive callbacks, and the heartbeat publish
-            // (evaluated only on callbacks) would never fire. The publish
-            // gate still limits actual uploads to 100 m / heartbeat.
-            val networkDistance = if (trackingMode == TrackingMode.IDLE) 0f else distance
-            locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, networkInterval, networkDistance, listener, Looper.getMainLooper())
-            updatesRegistered = true
+        } else {
+            // Idle with a significant-motion sensor: GPS stays off, the sensor
+            // plus the network sentinel notice departure. Without the sensor,
+            // keep the slow idle GPS as before.
+            val gpsNeeded = trackingMode != TrackingMode.IDLE || significantMotionSensor == null
+            if (fine && gpsNeeded) {
+                runCatching {
+                    locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsInterval, distance, listener, Looper.getMainLooper())
+                    updatesRegistered = true
+                }
+            }
+            runCatching {
+                // Idle sentinel: no distance filter. A stationary phone would
+                // otherwise never receive callbacks, and the heartbeat publish
+                // (evaluated only on callbacks) would never fire. The publish
+                // gate still limits actual uploads to 100 m / heartbeat.
+                val networkDistance = if (trackingMode == TrackingMode.IDLE) 0f else distance
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, networkInterval, networkDistance, listener, Looper.getMainLooper())
+                updatesRegistered = true
+            }
         }
         if (trackingMode == TrackingMode.IDLE) armSignificantMotion()
         publishRecentCachedLocation()
@@ -218,6 +237,20 @@ class LocationSharingService : Service() {
 
     private fun observeMovement(location: Location) {
         val now = System.currentTimeMillis()
+        Prefs.lastFixAt = now
+        Prefs.lastFixProvider = location.provider
+        Prefs.lastFixAccuracy = location.accuracy
+        // Leaving the idle anchor counts as movement even if individual
+        // fixes are coarse, as long as the exit is beyond the anchor radius.
+        if (trackingMode == TrackingMode.IDLE && Prefs.anchorSetAt > 0L && location.accuracy <= 100f) {
+            val anchor = Location("anchor").apply {
+                latitude = Prefs.anchorLatitude
+                longitude = Prefs.anchorLongitude
+            }
+            if (anchor.distanceTo(location) > ANCHOR_RADIUS_METERS) {
+                lastMovementAt = now
+            }
+        }
         val previous = lastMotionLocation
         // Indoor GPS drift easily exceeds 100 m. Discount the fix accuracy so
         // drift alone neither counts as movement nor keeps the service in the
@@ -240,6 +273,12 @@ class LocationSharingService : Service() {
         if (nextMode != trackingMode) {
             val wasIdle = trackingMode == TrackingMode.IDLE
             trackingMode = nextMode
+            Prefs.trackingModeName = trackingMode.name
+            if (trackingMode == TrackingMode.IDLE) {
+                Prefs.anchorLatitude = location.latitude
+                Prefs.anchorLongitude = location.longitude
+                Prefs.anchorSetAt = now
+            }
             configureUpdates(force = true)
             updateNotification(
                 when (trackingMode) {
@@ -310,7 +349,7 @@ class LocationSharingService : Service() {
             // published one, unless the heartbeat is due. This keeps dual
             // GPS/network callbacks from publishing more often than intended.
             val elapsed = now - lastPublishedAt
-            val heartbeat = if (trackingMode == TrackingMode.IDLE) IDLE_HEARTBEAT_MS else MOVING_HEARTBEAT_MS
+            val heartbeat = heartbeatMs()
             if (elapsed < MIN_PUBLISH_INTERVAL_MS) return
             if (elapsed < heartbeat && previous.distanceTo(location) < PUBLISH_DISTANCE_METERS) return
         }
@@ -330,6 +369,29 @@ class LocationSharingService : Service() {
             .put("accuracy", location.accuracy.toDouble())
             .put("recordedAt", recordedAt)
         RealtimeService.start(this, locationJson = payload.toString())
+    }
+
+    private fun isCharging(): Boolean {
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return false
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        return status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+    }
+
+    private fun batteryPercent(): Int {
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return -1
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        return if (level >= 0 && scale > 0) level * 100 / scale else -1
+    }
+
+    /** Charging: fresher points are free. Low battery: stretch the idle heartbeat. */
+    private fun heartbeatMs(): Long {
+        if (trackingMode != TrackingMode.IDLE) return MOVING_HEARTBEAT_MS
+        return when {
+            isCharging() -> IDLE_HEARTBEAT_MS / 2
+            batteryPercent() in 0..20 -> IDLE_HEARTBEAT_MS * 2
+            else -> IDLE_HEARTBEAT_MS
+        }
     }
 
     private fun createNotificationChannel() {
@@ -392,6 +454,7 @@ class LocationSharingService : Service() {
         private const val WATCHDOG_INTERVAL_MS = 5 * 60_000L
         private const val WATCHDOG_GRACE_MS = 2 * 60_000L
         private const val MAX_STALE_MS = 25 * 60_000L
+        private const val ANCHOR_RADIUS_METERS = 150f
 
         fun start(context: Context) = startService(context, Intent(context, LocationSharingService::class.java))
 

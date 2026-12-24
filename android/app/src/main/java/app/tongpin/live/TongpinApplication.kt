@@ -14,5 +14,8 @@ class TongpinApplication : Application() {
             Prefs.serverBaseUrl = BuildConfig.SERVER_BASE_URL
         }
         ApiClient.init(this)
+        if (Prefs.locationSharingEnabled) {
+            app.tongpin.live.service.LocationWatchdogReceiver.schedule(this)
+        }
     }
 }

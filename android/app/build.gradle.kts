@@ -11,8 +11,8 @@ android {
         applicationId = "app.tongpin.live"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "1.6.6"
+        versionCode = 23
+        versionName = "1.6.7"
 
         val configuredServerUrl = providers.gradleProperty("tongpinServerBaseUrl").orNull
             ?: "https://your-domain.example/tongpin"

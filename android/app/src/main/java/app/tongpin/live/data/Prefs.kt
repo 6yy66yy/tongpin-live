@@ -110,6 +110,34 @@ object Prefs {
         get() = preferences.getLong("last_location_published_at", 0L)
         set(value) = preferences.edit().putLong("last_location_published_at", value).apply()
 
+    var lastFixAt: Long
+        get() = preferences.getLong("last_fix_at", 0L)
+        set(value) = preferences.edit().putLong("last_fix_at", value).apply()
+
+    var lastFixProvider: String?
+        get() = preferences.getString("last_fix_provider", null)
+        set(value) = preferences.edit().putString("last_fix_provider", value).apply()
+
+    var lastFixAccuracy: Float
+        get() = preferences.getFloat("last_fix_accuracy", -1f)
+        set(value) = preferences.edit().putFloat("last_fix_accuracy", value).apply()
+
+    var trackingModeName: String?
+        get() = preferences.getString("tracking_mode", null)
+        set(value) = preferences.edit().putString("tracking_mode", value).apply()
+
+    var anchorLatitude: Double
+        get() = java.lang.Double.longBitsToDouble(preferences.getLong("anchor_lat", 0L))
+        set(value) = preferences.edit().putLong("anchor_lat", java.lang.Double.doubleToRawLongBits(value)).apply()
+
+    var anchorLongitude: Double
+        get() = java.lang.Double.longBitsToDouble(preferences.getLong("anchor_lng", 0L))
+        set(value) = preferences.edit().putLong("anchor_lng", java.lang.Double.doubleToRawLongBits(value)).apply()
+
+    var anchorSetAt: Long
+        get() = preferences.getLong("anchor_set_at", 0L)
+        set(value) = preferences.edit().putLong("anchor_set_at", value).apply()
+
     fun hasCredentials(): Boolean = !deviceId.isNullOrBlank() && !deviceToken.isNullOrBlank()
 
     fun clearCredentials() {

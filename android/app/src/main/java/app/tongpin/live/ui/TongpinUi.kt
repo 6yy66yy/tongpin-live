@@ -1836,8 +1836,9 @@ private fun PartnerMap(
                 center.x + ((point.first - currentWorldX) * displayScale).toFloat(),
                 center.y + ((point.second - currentWorldY) * displayScale).toFloat()
             )
-            if (selected != null && showRoute && selected.points.size > 1) {
-                val routeWorld = selected.points.sortedBy { it.recordedAt }.takeLast(200).map {
+            val routePoints = if (selected != null && showRoute) todayPoints(selected.points) else emptyList()
+            if (selected != null && showRoute && routePoints.size > 1) {
+                val routeWorld = routePoints.sortedBy { it.recordedAt }.takeLast(200).map {
                     mapWorldPoint(it.latitude, it.longitude, data.zoom)
                 }
                 val route = Path()
@@ -1936,7 +1937,7 @@ private fun PartnerMap(
         } else if (located.isEmpty()) {
             Text("等待位置共享", color = Color(0xFF4D6062), fontSize = 13.sp, modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.92f)).padding(horizontal = 13.dp, vertical = 9.dp))
         }
-        if (selected != null && showRoute && selected.points.size > 1) {
+        if (selected != null && showRoute && todayPoints(selected.points).size > 1) {
             Row(
                 Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 118.dp)
                     .clip(RoundedCornerShape(12.dp))
@@ -1944,7 +1945,7 @@ private fun PartnerMap(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFFF9B8D)))
-                Text("路线回放 · ${selected.points.size} 个点", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
+                Text("今日路线 · ${todayPoints(selected.points).size} 个点", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
             }
         }
     }
@@ -2285,6 +2286,32 @@ private fun SettingsScreen(state: TongpinUiState, viewModel: TongpinViewModel, m
                         }) { Text("开启") }
                     }
                 }
+                if (state.locationSharingEnabled) {
+                    HorizontalDivider()
+                    SettingRow(
+                        Icons.Outlined.LocationOn,
+                        "定位诊断",
+                        buildString {
+                            append(
+                                when (Prefs.trackingModeName) {
+                                    "IDLE" -> "静止省电"
+                                    "FAST" -> "快速移动"
+                                    "MOVING" -> "移动中"
+                                    else -> "状态未知"
+                                }
+                            )
+                            if (Prefs.lastFixAt > 0L) {
+                                append(" · 定位 ${formatRelativeTime(Prefs.lastFixAt)}")
+                                Prefs.lastFixProvider?.let { append(" ($it") }
+                                if (Prefs.lastFixAccuracy >= 0f) append(" ±${Prefs.lastFixAccuracy.toInt()}m")
+                                if (Prefs.lastFixProvider != null) append(")")
+                            }
+                            if (Prefs.lastLocationPublishedAt > 0L) {
+                                append(" · 发布 ${formatRelativeTime(Prefs.lastLocationPublishedAt)}")
+                            }
+                        }
+                    ) {}
+                }
             }
             Spacer(Modifier.height(14.dp))
             SettingCard {
@@ -2611,6 +2638,17 @@ private fun ErrorText(error: String?) {
  * Only shown while actually moving and the fix is fresh, so a stale point
  * never claims someone is driving.
  */
+/** Route shows today only (device local date), never yesterday's tail. */
+private fun todayPoints(points: List<LocationPoint>): List<LocationPoint> {
+    val cal = java.util.Calendar.getInstance()
+    cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+    cal.set(java.util.Calendar.MINUTE, 0)
+    cal.set(java.util.Calendar.SECOND, 0)
+    cal.set(java.util.Calendar.MILLISECOND, 0)
+    val startOfToday = cal.timeInMillis
+    return points.filter { it.recordedAt >= startOfToday }
+}
+
 private fun movementLabel(points: List<LocationPoint>): String? {
     val sorted = points.sortedByDescending { it.recordedAt }
     val latest = sorted.firstOrNull() ?: return null

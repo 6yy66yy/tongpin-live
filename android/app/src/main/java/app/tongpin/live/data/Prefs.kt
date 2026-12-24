@@ -106,6 +106,10 @@ object Prefs {
         get() = preferences.getLong("health_dialog_snoozed_until", 0L)
         set(value) = preferences.edit().putLong("health_dialog_snoozed_until", value).apply()
 
+    var lastLocationPublishedAt: Long
+        get() = preferences.getLong("last_location_published_at", 0L)
+        set(value) = preferences.edit().putLong("last_location_published_at", value).apply()
+
     fun hasCredentials(): Boolean = !deviceId.isNullOrBlank() && !deviceToken.isNullOrBlank()
 
     fun clearCredentials() {

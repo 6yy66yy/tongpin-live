@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import app.tongpin.live.service.LocationSharingService
 import app.tongpin.live.service.RealtimeService
 import app.tongpin.live.ui.TongpinRoot
 import app.tongpin.live.ui.TongpinTheme

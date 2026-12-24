@@ -32,7 +32,9 @@ import java.util.UUID
 class LocationSharingService : Service() {
     private lateinit var locationManager: LocationManager
     private var lastPublishedLocation: Location? = null
-    private var lastPublishedAt = 0L
+    private var lastPublishedAt: Long
+        get() = Prefs.lastLocationPublishedAt
+        set(value) { Prefs.lastLocationPublishedAt = value }
     private var lastMotionLocation: Location? = null
     private var lastMovementAt = System.currentTimeMillis()
     private var updatesRegistered = false
@@ -48,10 +50,18 @@ class LocationSharingService : Service() {
             // providers have gone silent (filtered, killed, or no fix):
             // actively request a current location instead of waiting.
             val heartbeat = if (trackingMode == TrackingMode.IDLE) IDLE_HEARTBEAT_MS else MOVING_HEARTBEAT_MS
-            if (Prefs.locationSharingEnabled &&
-                System.currentTimeMillis() - lastPublishedAt > heartbeat + WATCHDOG_GRACE_MS
-            ) {
+            val staleMs = System.currentTimeMillis() - lastPublishedAt
+            if (Prefs.locationSharingEnabled && staleMs > heartbeat + WATCHDOG_GRACE_MS) {
                 requestCurrentLocation()
+                // Guarantee at least one point every 30 minutes even when no
+                // fresh fix is available (indoors, GPS silent): republish the
+                // last known position as a heartbeat point.
+                if (staleMs > MAX_STALE_MS) {
+                    lastPublishedLocation?.let { last ->
+                        val heartbeatPoint = Location(last).apply { time = System.currentTimeMillis() }
+                        publishBestLocation(heartbeatPoint, force = true)
+                    }
+                }
             }
             watchdogHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
         }
@@ -256,6 +266,7 @@ class LocationSharingService : Service() {
                 add(LocationManager.GPS_PROVIDER)
             }
             add(LocationManager.NETWORK_PROVIDER)
+            if (Build.VERSION.SDK_INT >= 31) add(LocationManager.FUSED_PROVIDER)
         }
         providers.distinct().forEach { provider ->
             if (Build.VERSION.SDK_INT >= 30) {
@@ -288,7 +299,10 @@ class LocationSharingService : Service() {
         if (!Prefs.locationSharingEnabled || !Prefs.hasCredentials()) return
         val now = System.currentTimeMillis()
         val recordedAt = location.time.takeIf { it > 0L } ?: now
-        if (recordedAt < now - 10 * 60 * 1000L || recordedAt > now + 60 * 1000L) return
+        // Normally reject stale cached fixes, but if nothing has been
+        // published for 20 minutes an old fix beats no point at all.
+        val maxAge = if (now - lastPublishedAt > 20 * 60_000L) 2 * 60 * 60_000L else 10 * 60_000L
+        if (recordedAt < now - maxAge || recordedAt > now + 60 * 1000L) return
 
         val previous = lastPublishedLocation
         if (!force && previous != null) {
@@ -377,8 +391,17 @@ class LocationSharingService : Service() {
         private const val STEP_THROTTLE_MS = 30_000L
         private const val WATCHDOG_INTERVAL_MS = 5 * 60_000L
         private const val WATCHDOG_GRACE_MS = 2 * 60_000L
+        private const val MAX_STALE_MS = 25 * 60_000L
 
         fun start(context: Context) = startService(context, Intent(context, LocationSharingService::class.java))
+
+        /** Called when the app comes to the foreground. */
+        fun requestImmediateIfStale(context: Context) {
+            if (!Prefs.locationSharingEnabled) return
+            if (System.currentTimeMillis() - Prefs.lastLocationPublishedAt > 15 * 60_000L) {
+                requestImmediate(context)
+            }
+        }
 
         fun requestImmediate(context: Context) {
             if (!Prefs.locationSharingEnabled) return

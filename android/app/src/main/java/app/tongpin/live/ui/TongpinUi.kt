@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -124,6 +125,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -1634,6 +1637,45 @@ private fun StatusSummaryCard(status: StatusEvent?, label: String) {
     }
 }
 
+/**
+ * AMap tiles have no dark style, so dark mode recolors them:
+ * invert + 180-degree hue rotation keeps roads/water hues plausible
+ * on a dark background (the standard dark-map filter trick).
+ */
+private fun darkTileColorFilter(): ColorFilter {
+    val matrix = android.graphics.ColorMatrix(
+        floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f,
+            0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+    // hue-rotate(180deg), applied after the invert
+    matrix.postConcat(
+        android.graphics.ColorMatrix(
+            floatArrayOf(
+                -0.574f, 1.430f, 0.144f, 0f, 0f,
+                0.426f, 0.430f, 0.144f, 0f, 0f,
+                0.426f, 1.430f, -0.856f, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+    )
+    // slightly dim so labels do not glare
+    matrix.postConcat(
+        android.graphics.ColorMatrix(
+            floatArrayOf(
+                0.92f, 0f, 0f, 0f, 8f,
+                0f, 0.92f, 0f, 0f, 8f,
+                0f, 0f, 0.92f, 0f, 8f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+    )
+    return ColorFilter.colorMatrix(ColorMatrix(matrix.array))
+}
+
 @Composable
 private fun PartnerMap(
     devices: List<MapDevice>,
@@ -1768,7 +1810,9 @@ private fun PartnerMap(
             }
             isLoading = false
         }
-        Canvas(Modifier.fillMaxSize().background(Color(0xFFE4ECEA))) {
+        val darkTiles = isSystemInDarkTheme()
+        val tileFilter = remember(darkTiles) { if (darkTiles) darkTileColorFilter() else null }
+        Canvas(Modifier.fillMaxSize().background(if (darkTiles) Color(0xFF10181D) else Color(0xFFE4ECEA))) {
             val data = mapData ?: return@Canvas
             val center = Offset(size.width / 2f, size.height / 2f)
             val dataWorldSize = TILE_SIZE.toDouble() * 2.0.pow(data.zoom.toDouble())
@@ -1784,7 +1828,8 @@ private fun PartnerMap(
                 drawImage(
                     image,
                     dstOffset = IntOffset(floor(topLeft.x).toInt(), floor(topLeft.y).toInt()),
-                    dstSize = IntSize(renderedTileSize, renderedTileSize)
+                    dstSize = IntSize(renderedTileSize, renderedTileSize),
+                    colorFilter = tileFilter
                 )
             }
             fun screenPoint(point: Pair<Double, Double>): Offset = Offset(

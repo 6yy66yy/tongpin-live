@@ -24,6 +24,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleOpenTab(intent)
         setContent {
             TongpinTheme {
                 val context = LocalContext.current
@@ -41,6 +42,24 @@ class MainActivity : ComponentActivity() {
                 TongpinRoot(state, viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenTab(intent)
+    }
+
+    private fun handleOpenTab(intent: Intent?) {
+        when (intent?.getStringExtra(EXTRA_OPEN_TAB)) {
+            "map" -> viewModel.chooseTab(app.tongpin.live.ui.AppTab.MAP)
+            "home" -> viewModel.chooseTab(app.tongpin.live.ui.AppTab.HOME)
+            "settings" -> viewModel.chooseTab(app.tongpin.live.ui.AppTab.SETTINGS)
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_TAB = "open_tab"
     }
 
     override fun onResume() {

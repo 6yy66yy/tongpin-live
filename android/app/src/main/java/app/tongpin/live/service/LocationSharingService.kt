@@ -52,7 +52,20 @@ class LocationSharingService : Service() {
             // If no point has been published well past the heartbeat, the
             // providers have gone silent (filtered, killed, or no fix):
             // actively request a current location instead of waiting.
-            val heartbeat = if (trackingMode == TrackingMode.IDLE) IDLE_HEARTBEAT_MS else MOVING_HEARTBEAT_MS
+            if (trackingMode != TrackingMode.IDLE &&
+                System.currentTimeMillis() - lastMovementAt >= IDLE_AFTER_MS
+            ) {
+                AppLog.log("mode", "$trackingMode -> IDLE (timer)")
+                trackingMode = TrackingMode.IDLE
+                lastPublishedLocation?.let {
+                    Prefs.anchorLatitude = it.latitude
+                    Prefs.anchorLongitude = it.longitude
+                    Prefs.anchorSetAt = System.currentTimeMillis()
+                }
+                configureUpdates(force = true)
+                updateNotification("位置稳定，已进入省电定位")
+            }
+            val heartbeat = heartbeatMs()
             val staleMs = System.currentTimeMillis() - lastPublishedAt
             if (Prefs.locationSharingEnabled && staleMs > heartbeat + WATCHDOG_GRACE_MS) {
                 AppLog.log("watchdog", "stale ${staleMs / 60000}min mode=$trackingMode, requesting fix")
@@ -60,7 +73,7 @@ class LocationSharingService : Service() {
                 // Guarantee at least one point every 30 minutes even when no
                 // fresh fix is available (indoors, GPS silent): republish the
                 // last known position as a heartbeat point.
-                if (staleMs > MAX_STALE_MS) {
+                if (staleMs > heartbeat + 5 * 60_000L) {
                     lastPublishedLocation?.let { last ->
                         val heartbeatPoint = Location(last).apply { time = System.currentTimeMillis() }
                         publishBestLocation(heartbeatPoint, force = true)
@@ -181,7 +194,7 @@ class LocationSharingService : Service() {
         // than running GPS and network channels side by side.
         val fusedAvailable = Build.VERSION.SDK_INT >= 31 &&
             runCatching { locationManager.allProviders.contains(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
-        if (fusedAvailable) {
+        if (fusedAvailable && trackingMode != TrackingMode.IDLE) {
             val fusedInterval = if (trackingMode == TrackingMode.IDLE) IDLE_GPS_INTERVAL_MS else gpsInterval
             val fusedDistance = if (trackingMode == TrackingMode.IDLE) 0f else distance
             runCatching {
@@ -190,15 +203,12 @@ class LocationSharingService : Service() {
                 AppLog.log("svc", "registered fused interval=${fusedInterval / 1000}s dist=${fusedDistance.toInt()}m mode=$trackingMode")
             }.onFailure { AppLog.log("svc", "register fused failed: ${it.message}") }
         }
-        // Always also register GPS/network: on devices without GMS the fused
-        // provider can exist yet stay silent for many minutes while moving
-        // (observed 14 min with no callback). The publish gate dedupes, so
-        // parallel channels cost sampling only, not extra uploads.
+        // Provider selection by mode (plan B): idle keeps only the network
+        // sentinel, moving uses fused+network, GPS joins only in fast mode.
+        // Fused alone can stay silent without GMS, so network always pairs.
         run {
-            // Idle with a significant-motion sensor: GPS stays off, the sensor
-            // plus the network sentinel notice departure. Without the sensor,
-            // keep the slow idle GPS as before.
-            val gpsNeeded = trackingMode != TrackingMode.IDLE || significantMotionSensor == null
+            val gpsNeeded = trackingMode == TrackingMode.FAST ||
+                (trackingMode == TrackingMode.IDLE && significantMotionSensor == null)
             if (fine && gpsNeeded) {
                 runCatching {
                     locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsInterval, distance, listener, Looper.getMainLooper())
@@ -328,18 +338,34 @@ class LocationSharingService : Service() {
             return
         }
         AppLog.log("loc", "active request started mode=$trackingMode")
+        // GPS is the expensive channel: try fused/network first and only
+        // fall back to GPS when both come back empty.
         val providers = buildList {
-            if (ContextCompat.checkSelfPermission(this@LocationSharingService, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                add(LocationManager.GPS_PROVIDER)
-            }
             add(LocationManager.NETWORK_PROVIDER)
             if (Build.VERSION.SDK_INT >= 31) add(LocationManager.FUSED_PROVIDER)
         }
+        var pending = providers.distinct().size
+        var gotFix = false
         providers.distinct().forEach { provider ->
             if (Build.VERSION.SDK_INT >= 30) {
                 runCatching {
                     locationManager.getCurrentLocation(provider, null, mainExecutor) { location ->
                         AppLog.log("loc", "active $provider -> ${if (location == null) "null (no fix)" else "fix acc=${location.accuracy.toInt()}m age=${(System.currentTimeMillis() - location.time) / 1000}s"}")
+                        if (location != null) gotFix = true
+                        if (--pending == 0 && !gotFix &&
+                            ContextCompat.checkSelfPermission(this@LocationSharingService, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            AppLog.log("loc", "active gps fallback")
+                            runCatching {
+                                locationManager.getCurrentLocation(LocationManager.GPS_PROVIDER, null, mainExecutor) { gps ->
+                                    AppLog.log("loc", "active gps -> ${if (gps == null) "null (no fix)" else "fix acc=${gps.accuracy.toInt()}m"}")
+                                    gps?.let {
+                                        observeMovement(it)
+                                        publishBestLocation(it, force = true)
+                                    }
+                                }
+                            }
+                        }
                         location?.let {
                             observeMovement(it)
                             // GPS and network callbacks can arrive in either order. Let the
@@ -373,6 +399,9 @@ class LocationSharingService : Service() {
         if (recordedAt < now - maxAge || recordedAt > now + 60 * 1000L) return
 
         val previous = lastPublishedLocation
+        if (force && previous != null &&
+            now - lastPublishedAt < 60_000L && previous.distanceTo(location) < PUBLISH_DISTANCE_METERS
+        ) return
         if (!force && previous != null) {
             // Publish gate: a new point must be at least 100 m from the last
             // published one, unless the heartbeat is due. This keeps dual
@@ -417,10 +446,19 @@ class LocationSharingService : Service() {
     /** Charging: fresher points are free. Low battery: stretch the idle heartbeat. */
     private fun heartbeatMs(): Long {
         if (trackingMode != TrackingMode.IDLE) return MOVING_HEARTBEAT_MS
-        return when {
-            isCharging() -> IDLE_HEARTBEAT_MS / 2
-            batteryPercent() in 0..20 -> IDLE_HEARTBEAT_MS * 2
+        // Progressive idle backoff: the longer still, the rarer the
+        // heartbeat (10 -> 20 -> 30 min cap). Step/significant-motion
+        // wake resets immediately, so departure is not delayed.
+        val idleForMs = if (Prefs.anchorSetAt > 0L) System.currentTimeMillis() - Prefs.anchorSetAt else 0L
+        val base = when {
+            idleForMs >= 60 * 60_000L -> 30 * 60_000L
+            idleForMs >= 30 * 60_000L -> 20 * 60_000L
             else -> IDLE_HEARTBEAT_MS
+        }
+        return when {
+            isCharging() -> base / 2
+            batteryPercent() in 0..20 -> minOf(base * 2, 30 * 60_000L)
+            else -> base
         }
     }
 
@@ -434,6 +472,16 @@ class LocationSharingService : Service() {
         .setContentTitle("同频")
         .setContentText(content)
         .setOngoing(true)
+        .setContentIntent(
+            android.app.PendingIntent.getActivity(
+                this, 1,
+                android.content.Intent(this, app.tongpin.live.MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(app.tongpin.live.MainActivity.EXTRA_OPEN_TAB, "map")
+                },
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+        )
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .build()

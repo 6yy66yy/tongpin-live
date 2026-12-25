@@ -427,6 +427,16 @@ class RealtimeService : Service() {
         .setContentTitle("同频")
         .setContentText(content)
         .setOngoing(true)
+        .setContentIntent(
+            android.app.PendingIntent.getActivity(
+                this, 2,
+                android.content.Intent(this, app.tongpin.live.MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(app.tongpin.live.MainActivity.EXTRA_OPEN_TAB, "home")
+                },
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+        )
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .build()

@@ -427,13 +427,14 @@ internal fun todayPoints(points: List<LocationPoint>): List<LocationPoint> {
 internal fun movementLabel(points: List<LocationPoint>): String? {
     val sorted = points.sortedByDescending { it.recordedAt }
     val latest = sorted.firstOrNull() ?: return null
-    val previous = sorted.getOrNull(1) ?: return null
     val now = System.currentTimeMillis()
-    if (now - latest.receivedAt > 5 * 60_000L) return null
+    if (now - latest.receivedAt > 10 * 60_000L) return null
+    // Compare against the oldest point within 15 min that is far enough away,
+    // so a fresh foreground point close to the previous one does not hide movement.
+    val window = sorted.filter { latest.recordedAt - it.recordedAt in 20_000L..15 * 60_000L }
+    val previous = window.lastOrNull { haversineMeters(it, latest) >= 80 } ?: return null
     val dtSeconds = (latest.recordedAt - previous.recordedAt) / 1000.0
-    if (dtSeconds < 20 || dtSeconds > 10 * 60) return null
     val distance = haversineMeters(previous, latest)
-    if (distance < 100) return null
     val speed = distance / dtSeconds
     return when {
         speed >= 8.0 -> "🚗 快速移动中"

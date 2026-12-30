@@ -242,6 +242,19 @@ class RealtimeService : Service() {
         sendPending()
     }
 
+    private fun partnerNotificationText(status: JSONObject?): String {
+        if (status == null) return "等待对方状态"
+        val appName = status.optString("appName").takeIf { it.isNotBlank() && it != "null" }
+        return when (status.optString("kind")) {
+            "screen_locked" -> "对方手机已锁屏"
+            "screen_on" -> "对方手机刚刚亮屏"
+            "sharing_paused" -> "对方暂时暂停共享"
+            "private_app" -> "对方打开了私密 App"
+            "foreground_app" -> if (appName != null) "对方打开了 $appName" else "对方打开了一个应用"
+            else -> if (appName != null) "对方打开了 $appName" else "对方状态已更新"
+        }
+    }
+
     private fun handleMessage(text: String) {
         val message = runCatching { JSONObject(text) }.getOrNull() ?: return
         when (message.optString("type")) {
@@ -249,8 +262,7 @@ class RealtimeService : Service() {
             "feed_snapshot" -> {
                 storeFeed(message)
                 broadcastUpdate(UPDATE_FEED)
-                val status = message.optJSONObject("status")?.optString("appName").orEmpty()
-                updateNotification(if (status.isBlank()) "等待对方状态" else "对方打开了 $status")
+                updateNotification(partnerNotificationText(message.optJSONObject("status")))
             }
             "location_snapshot" -> {
                 storeLocation(message)
@@ -264,8 +276,7 @@ class RealtimeService : Service() {
                 message.optJSONObject("device")?.let { upsertDevice(previous, it) }
                 storeFeed(previous)
                 broadcastUpdate(UPDATE_FEED)
-                val appName = status.optString("appName").orEmpty()
-                updateNotification(if (appName.isBlank()) "对方状态已更新" else "对方打开了 $appName")
+                updateNotification(partnerNotificationText(status))
             }
             "partner_location" -> {
                 val previous = currentLocationJson()

@@ -80,5 +80,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" "${{ steps.apk.outputs.file }}" \
             --title "Tongpin ${{ steps.apk.outputs.version }}" \
-            --notes "APK built by GitHub Actions with the placeholder server address. Set your server address in the app after installing." \
+            --notes-file RELEASE_NOTES.md \
             || gh release upload "$GITHUB_REF_NAME" "${{ steps.apk.outputs.file }}" --clobber

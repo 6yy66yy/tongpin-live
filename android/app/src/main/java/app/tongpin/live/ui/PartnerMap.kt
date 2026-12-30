@@ -491,7 +491,7 @@ internal data class NativeMapData(
     val tiles: Map<Pair<Int, Int>, androidx.compose.ui.graphics.ImageBitmap>
 )
 
-internal const val MIN_MAP_ZOOM = 13
+internal const val MIN_MAP_ZOOM = 4
 // AMap's road layer returns blank placeholder tiles for rural locations at z18.
 // Keep the highest zoom at the last level with verified coverage so the map never
 // turns blank when the user zooms in around Supu and similar areas.
